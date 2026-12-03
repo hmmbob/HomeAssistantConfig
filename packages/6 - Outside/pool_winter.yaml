@@ -1,0 +1,216 @@
+pool_winter_package:
+  input_boolean:
+    zwembad_winterregeling:
+      name: Zwembad winterregeling
+      icon: mdi:snowflake
+    zwembad_automatische_vorstronde:
+      name: Zwembad automatische vorstronde
+
+  input_datetime:
+    zwembad_laatste_pompstop:
+      name: Zwembad laatste pompstop
+      has_date: true
+      has_time: true
+
+  timer:
+    zwembad_vorstronde:
+      name: Zwembad minimale vorstronde
+      duration: "00:30:00"
+      restore: true
+
+  sensor:
+    - platform: history_stats
+      name: Zwembad filtratietijd sinds middag
+      unique_id: zwembad_filtratietijd_sinds_middag
+      entity_id: switch.pool_controller_pomp
+      state: "on"
+      type: time
+      start: "{{ today_at('12:00') - timedelta(days=1 if now() < today_at('12:00') else 0) }}"
+      end: "{{ now() }}"
+
+  template:
+    - triggers:
+        - trigger: time_pattern
+          minutes: "/5"
+        - trigger: homeassistant
+          event: start
+        - trigger: event
+          event_type: event_template_reloaded
+      actions:
+        - variables:
+            forecast_result: {}
+            stamp: "{{ as_timestamp(now()) | int }}"
+            metingen: >-
+              {% from 'pool_winter.jinja' import observations %}
+              {% set observe = observations | as_function %}
+              {% set air = 'sensor.weer_thuis_temperatuur' %}
+              {% set grass = 'sensor.weer_thuis_temperatuur_10_cm' %}
+              {{ observe(state_attr('sensor.zwembad_buitenvorst', 'metingen') or {}, stamp,
+                 states(air) | float(none), states(grass) | float(none),
+                 as_timestamp(states[air].last_reported, 0) | int if has_value(air) else 0,
+                 as_timestamp(states[grass].last_reported, 0) | int if has_value(grass) else 0) }}
+        - action: weather.get_forecasts
+          target:
+            entity_id: weather.verwachtingen
+          data:
+            type: hourly
+          response_variable: forecast_result
+          continue_on_error: true
+      sensor:
+        - name: Zwembad buitenvorst
+          unique_id: pool_winter_outside_frost
+          state: "{{ stamp | as_datetime }}"
+          attributes:
+            metingen: "{{ metingen }}"
+            advies: >-
+              {% from 'pool_winter.jinja' import frost_advice %}
+              {% set advise = frost_advice | as_function %}
+              {% set source = 'weather.verwachtingen' %}
+              {{ advise(metingen, (forecast_result | default({}, true)).get(source, {}).get('forecast') or [],
+                 as_timestamp(states[source].last_reported, 0) | int if has_value(source) else 0, stamp) }}
+
+  automation:
+    - id: zwembad_ha_winterpomp
+      alias: Zwembad winterpomp regelen
+      description: "HA schakelt de handmatige pomp. Het lokale zomerschema heeft voorrang."
+      mode: queued
+      max: 10
+      triggers:
+        - trigger: time_pattern
+          minutes: "/1"
+        - trigger: homeassistant
+          event: start
+        - trigger: state
+          entity_id:
+            - switch.pool_controller_pomp
+            - switch.pool_controller_pomp_automatisch_schema
+            - input_boolean.zwembad_winterregeling
+            - timer.zwembad_vorstronde
+            - sensor.pool_controller_watertemperatuur
+            - sensor.zwembad_buitenvorst
+          to: null
+        - trigger: state
+          entity_id: select.schuur_pool_controller_pomp_modus
+          from: Handmatig aan
+          to: Handmatig uit
+          id: stop_requested
+      actions:
+        # Only confirmed ON -> OFF is a stop. Reconnection cannot reset the pause.
+        - if: "{{ trigger is defined and trigger.platform | default('') == 'state' and trigger.entity_id == 'switch.pool_controller_pomp' and trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state == 'on' and trigger.to_state.state == 'off' }}"
+          then:
+            - action: input_datetime.set_datetime
+              target:
+                entity_id: input_datetime.zwembad_laatste_pompstop
+              data:
+                timestamp: "{{ as_timestamp(trigger.to_state.last_changed) }}"
+        # Release ownership even if a stop occurred while the controller was disconnected.
+        - if:
+            - condition: state
+              entity_id: input_boolean.zwembad_automatische_vorstronde
+              state: "on"
+            - condition: or
+              conditions:
+                - condition: trigger
+                  id: stop_requested
+                - condition: state
+                  entity_id: switch.pool_controller_pomp
+                  state: "off"
+                - condition: state
+                  entity_id: switch.pool_controller_pomp_automatisch_schema
+                  state: "on"
+          then:
+            - action: input_boolean.turn_off
+              target:
+                entity_id: input_boolean.zwembad_automatische_vorstronde
+            - if:
+                - condition: state
+                  entity_id: timer.zwembad_vorstronde
+                  state: active
+              then:
+                - action: timer.cancel
+                  target:
+                    entity_id: timer.zwembad_vorstronde
+        - condition: state
+          entity_id: switch.pool_controller_pomp_automatisch_schema
+          state: "off"
+        - condition: template
+          value_template: "{{ has_value('switch.pool_controller_pomp') and has_value('select.schuur_pool_controller_pomp_modus') }}"
+        - variables:
+            pump: switch.pool_controller_pomp
+            active: "{{ is_state(pump, 'on') }}"
+            winter: "{{ is_state('input_boolean.zwembad_winterregeling', 'on') }}"
+            stamp: "{{ as_timestamp(now()) | int }}"
+            advice: "{{ state_attr('sensor.zwembad_buitenvorst', 'advies') or {} }}"
+            advice_valid: "{{ advice.get('expires', 0) > stamp }}"
+            onset: "{{ advice.get('onset', 0) if advice_valid else 0 }}"
+            cold_until: "{{ advice.get('cold_until', 0) if advice_valid else 0 }}"
+            frost: >-
+              {{ not advice_valid or (0 < onset <= stamp
+                 and not (advice.get('restoring', false) and cold_until <= stamp)) }}
+            water: "{{ states('sensor.pool_controller_watertemperatuur') | float(none) }}"
+            urgent: "{{ water is number and water <= (2.75 if active else 2.5) }}"
+            stopped: "{{ state_attr('input_datetime.zwembad_laatste_pompstop', 'timestamp') | float(0) }}"
+            hours: "{{ states('sensor.zwembad_filtratietijd_sinds_middag') | float(none) }}"
+            # For a continuous frost period, measure the pause from the actual relay stop.
+            deadline: "{{ ([stopped, onset] | max) | int + 3 * 3600 }}"
+            # The minute trigger leaves at least ten seconds for the start command.
+            start_by: "{{ ((deadline - 10) // 60) * 60 }}"
+            normal_room: "{{ hours is number and hours * 60 + 30 <= 122 }}"
+            planned: >-
+              {% if winter and frost and not active %}
+                {% if normal_room and stamp < start_by and start_by - stamp <= 30 * 60 and cold_until > deadline %}
+                  {% from 'pool_winter.jinja' import round_start %}
+                  {% set price_sensor = 'sensor.zonneplan_template_price_sensor' %}
+                  {% set prices = (state_attr(price_sensor, 'prices_today') or [])
+                                  + (state_attr(price_sensor, 'prices_tomorrow') or []) %}
+                  {% set last_quarter = start_by - start_by % 900 %}
+                  {{ (round_start | as_function)(prices, last_quarter - 900, quarters=3) if prices else start_by }}
+                {% else %}
+                  {{ start_by }}
+                {% endif %}
+              {% else %}0{% endif %}
+            due: "{{ planned > 0 and planned <= stamp }}"
+            demand: "{{ winter and (urgent or due or (active and is_state('timer.zwembad_vorstronde', 'active'))) }}"
+        - choose:
+            - conditions: "{{ demand and not active and is_state('input_boolean.zwembad_automatische_vorstronde', 'off') }}"
+              sequence:
+                - condition: state
+                  entity_id: switch.pool_controller_pomp
+                  state: "off"
+                - action: switch.turn_on
+                  target:
+                    entity_id: switch.pool_controller_pomp
+                - wait_template: "{{ is_state('switch.pool_controller_pomp', 'on') }}"
+                  timeout: "00:00:10"
+                  continue_on_timeout: false
+                - action: input_boolean.turn_on
+                  target:
+                    entity_id: input_boolean.zwembad_automatische_vorstronde
+                - action: timer.start
+                  target:
+                    entity_id: timer.zwembad_vorstronde
+            - conditions: >-
+                {{ not demand and active and is_state('input_boolean.zwembad_automatische_vorstronde', 'on')
+                   and not is_state('select.schuur_pool_controller_pomp_modus','Handmatig uit') }}
+              sequence:
+                - action: switch.turn_off
+                  target:
+                    entity_id: switch.pool_controller_pomp
+
+    - id: zwembad_winterregeling_waarschuwing
+      alias: Zwembad winterregeling waarschuwing
+      triggers:
+        - trigger: template
+          value_template: >-
+            {{ is_state('input_boolean.zwembad_winterregeling', 'on')
+               and is_state('switch.pool_controller_pomp_automatisch_schema', 'off')
+               and ((state_attr('sensor.zwembad_buitenvorst', 'advies') or {}).get('severe', false)
+                    or not has_value('sensor.pool_controller_watertemperatuur')) }}
+      actions:
+        - action: persistent_notification.create
+          data:
+            notification_id: zwembad_winterregeling_controle
+            title: Zwembad bij vorst controleren
+            message: >-
+              HA ziet zware buitenvorst of mist de retourtemperatuur. Controleer de
+              doorstroming bij de zwembaduitlaat. De ondergrondse leidingen hebben geen eigen voeler.

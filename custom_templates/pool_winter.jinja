@@ -1,0 +1,133 @@
+{# Winterplanning. Thresholds only classify weather; ESPHome owns the relay. #}
+{%- set observation_age = 30 * 60 -%}
+{%- set forecast_age = 35 * 60 -%}
+{%- set advice_age = 12 * 60 -%}
+{%- set recovery_temperature = 0.5 -%}
+{%- set recovery_confirmation = 20 * 60 -%}
+{%- set recovery_reset = 120 * 60 -%}
+{%- set onset_margin = 30 * 60 -%}
+{%- set thaw_margin = 60 * 60 -%}
+
+{%- macro observations(previous, stamp, air, grass, observed_at, grass_reported=none, returns=none) -%}
+  {# A single fresh cold probe establishes frost. Both probes are needed for clearance. #}
+  {%- set grass_reported = observed_at if grass_reported is none else grass_reported -%}
+  {%- set air_fresh = air is number and 0 <= stamp - observed_at < observation_age -%}
+  {%- set grass_fresh = grass is number and 0 <= stamp - grass_reported < observation_age -%}
+  {%- set readings = ([air] if air_fresh else []) + ([grass] if grass_fresh else []) -%}
+  {%- set coldest = readings | min if readings else none -%}
+  {%- set both = air_fresh and grass_fresh -%}
+  {%- set expires = [observed_at, grass_reported] | min + observation_age if both else 0 -%}
+  {%- set measured_cold = coldest is number and coldest <= 0 -%}
+  {# Use the expiry of the coldest reading for its severity. #}
+  {%- set cold_at = observed_at if air_fresh and air == coldest else grass_reported -%}
+  {%- set cold_expires = cold_at + observation_age if measured_cold else 0 -%}
+  {%- set elapsed = stamp - previous.get('at', stamp) -%}
+  {%- set recent = 0 < elapsed <= 15 * 60 and
+                    [previous.get('expires', 0), previous.get('cold_expires', 0)] | max > stamp -%}
+  {%- set frost_start = previous.get('frost_start', 0) -%}
+  {%- set load = previous.get('degree_hours', 0) -%}
+  {%- set warm_since = previous.get('warm_since', 0) if recent else 0 -%}
+  {%- if recent and frost_start and previous.get('coldest') is number -%}
+    {%- set load = load + [0, -previous.coldest] | max * elapsed / 3600 -%}
+  {%- endif -%}
+  {%- if measured_cold -%}
+    {%- set frost_start = frost_start or stamp -%}
+    {%- set warm_since = 0 -%}
+  {%- elif both and coldest >= recovery_temperature -%}
+    {%- set warm_since = warm_since or stamp -%}
+    {%- if [observed_at, grass_reported] | min - warm_since >= recovery_reset -%}
+      {%- set frost_start = 0 -%}
+      {%- set load = 0 -%}
+    {%- endif -%}
+  {%- else -%}
+    {%- set warm_since = 0 -%}
+  {%- endif -%}
+  {%- do returns(dict(at=stamp, expires=expires, cold_expires=cold_expires, coldest=coldest, air=air, grass=grass,
+                      observed_until=([observed_at, grass_reported] | min if both else 0),
+                      frost_start=frost_start, degree_hours=load, warm_since=warm_since)) -%}
+{%- endmacro -%}
+
+{%- macro frost_advice(observed, forecasts, weather_reported, stamp, returns) -%}
+  {%- set expires = [stamp + advice_age, observed.get('expires', 0), weather_reported + forecast_age] | min -%}
+  {%- set f = namespace(hours=[], expected=none, running=true, coldest=0, onset=0,
+                         thaw=0, warm=0, forecast_load=0, duration=0,
+                         above_zero=0) -%}
+  {%- set h = stamp - stamp % 3600 -%}
+  {%- for item in forecasts if item is mapping -%}
+    {%- set start = as_timestamp(item.get('datetime'), 0) | int -%}
+    {%- if h <= start < h + 12 * 3600 and item.get('temperature') is number -%}
+      {%- set f.hours = f.hours + [dict(time=start, temperature=item.temperature)] -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- set hours = f.hours | sort(attribute='time') -%}
+  {%- set observed_start = observed.get('frost_start', 0) -%}
+  {%- set f.onset = observed_start -%}
+  {%- if observed.get('coldest') is number -%}
+    {%- set f.coldest = [f.coldest, observed.coldest] | min -%}
+  {%- endif -%}
+  {%- for hour in hours -%}
+    {%- if hour.time != h + loop.index0 * 3600 -%}
+      {%- set f.running = false -%}
+      {%- break -%}
+    {%- endif -%}
+    {%- if hour.temperature > 0 and not f.above_zero -%}
+      {%- set f.above_zero = hour.time -%}
+    {%- endif -%}
+    {%- if hour.temperature <= 0 and not f.thaw -%}
+      {%- set f.onset = f.onset or (hour.time - onset_margin) -%}
+      {%- set f.coldest = [f.coldest, hour.temperature] | min -%}
+      {%- if f.duration < 3 -%}
+        {%- set fraction = (hour.time + 3600 - stamp) / 3600 if hour.time == h else 1 -%}
+        {%- set f.forecast_load = f.forecast_load - hour.temperature * fraction -%}
+      {%- endif -%}
+      {%- set f.duration = f.duration + 1 -%}
+      {%- set f.warm = 0 -%}
+    {%- elif f.onset and not f.thaw and hour.temperature >= recovery_temperature -%}
+      {%- if f.warm and hour.time == f.warm + 3600 -%}
+        {%- set f.thaw = f.warm + thaw_margin -%}
+      {%- else -%}
+        {%- set f.warm = hour.time -%}
+      {%- endif -%}
+    {%- else -%}
+      {%- set f.warm = 0 -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- set expires = expires if f.running and hours | length == 12 and expires > stamp else 0 -%}
+  {%- set complete = expires > stamp -%}
+  {%- if not complete -%}
+    {# Incomplete weather can assert measured frost, but can never postpone a round. #}
+    {%- set cold_expiry = observed.get('cold_expires', observed.get('expires', 0)) -%}
+    {%- set measured = observed.get('coldest') is number and observed.coldest <= 0 and cold_expiry > stamp -%}
+    {%- set expires = [stamp + advice_age, cold_expiry] | min if measured else 0 -%}
+    {%- set f.onset = (observed_start or stamp) if measured else 0 -%}
+    {%- set f.coldest = observed.coldest if measured else 0 -%}
+    {%- set f.thaw = 0 -%}
+    {%- set f.forecast_load = 0 -%}
+    {%- set f.duration = 0 -%}
+  {%- endif -%}
+  {%- set total_load = observed.get('degree_hours', 0) + f.forecast_load -%}
+  {# Severe outside conditions warrant a warning. #}
+  {%- set severe = f.coldest <= -7 or total_load >= 48 -%}
+  {%- set restoring = complete and observed.get('warm_since', 0) > 0 and
+                        observed.get('observed_until', observed.get('at', 0)) - observed.warm_since >= recovery_confirmation -%}
+  {%- set cold_until = (f.above_zero or h + 12 * 3600) if complete else 0 -%}
+  {%- do returns(dict(packet_expires=stamp + advice_age, expires=expires, onset=f.onset, thaw=f.thaw, severe=severe,
+                      restoring=restoring, degree_hours=total_load, cold_hours=f.duration,
+                      cold_until=cold_until)) -%}
+{%- endmacro -%}
+
+{%- macro round_start(prices, window, returns, quarters=6) -%}
+  {%- from 'cheapest_energy_hours.jinja' import cheapest_energy_hours -%}
+  {%- set fallback = window + ((quarters - 1) // 2) * 900 -%}
+  {%- set expected = range(window, window + quarters * 900, 900) | map('timestamp_local') | list -%}
+  {%- set slots = prices | selectattr('time', 'in', expected) | selectattr('price', 'number')
+                        | unique(attribute='time') | list -%}
+  {%- if slots | count == quarters -%}
+    {%- set start = cheapest_energy_hours(price_data=slots, time_key='time', value_key='price',
+                      hours=0.5, start=window | as_datetime, end=(window + quarters * 900) | as_datetime,
+                      value_on_error=none) -%}
+    {%- do returns(as_timestamp(start, fallback) | int) -%}
+  {%- else -%}
+    {%- do returns(fallback) -%}
+  {%- endif -%}
+{%- endmacro -%}
