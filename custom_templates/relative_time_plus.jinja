@@ -30,7 +30,7 @@
       'second': ['sec', 'second', 'seconds'],
       'millisecond': ['ms', 'millisecond', 'milliseconds'],
       'combine': 'and',
-      'error': 'Invalid date',
+      'error': 'Invalid date input',
     }
   },
   {
@@ -372,6 +372,35 @@
 
 {%- set _abbr_to_full = _abbr_to_full_macro | as_function -%}
 
+{# macro to add years to a date(time); 29 February moves to 1 March in a non-leap year #}
+{%- macro _add_years_macro(d, years, returns=none) -%}
+  {%- set y = d.year + years -%}
+  {%- set leap = (y % 4 == 0 and y % 100 != 0) or y % 400 == 0 -%}
+  {%- if d.month == 2 and d.day == 29 and not leap -%}
+    {%- do returns(d.replace(year=y, month=3, day=1)) -%}
+  {%- else -%}
+    {%- do returns(d.replace(year=y)) -%}
+  {%- endif -%}
+{%- endmacro -%}
+
+{%- set _add_years = _add_years_macro | as_function -%}
+
+{#
+  macro to determine the elapsed milliseconds between two dates or datetimes
+  datetimes with the same timezone are subtracted as wall clock time by Python,
+  so one of them is converted to UTC first to get the real elapsed time (DST)
+#}
+{%- macro _elapsed_ms_macro(date_max, date_min, returns=none) -%}
+  {%- if date_max is datetime -%}
+    {%- set delta = date_max - date_min.astimezone(utcnow().tzinfo) -%}
+  {%- else -%}
+    {%- set delta = date_max - date_min -%}
+  {%- endif -%}
+  {%- do returns(delta.total_seconds() * 1000) -%}
+{%- endmacro -%}
+
+{%- set _elapsed_ms = _elapsed_ms_macro | as_function -%}
+
 {#
   macro to split a timedelta in years, months, weeks, days, hours, minutes, seconds and milliseconds
   used by the relative time plus macro, set up as a seperate macro so it can be reused
@@ -379,7 +408,7 @@
 {%- macro _time_split_macro(input, parts=8, compare_date=now(), not_use=[], always_show=['all'], time=true, round_mode='floor', duration=false, duration_unit='s', returns=none) -%}
   {#- set defaults for input if not entered #}
     {%- if input | typeof == 'timedelta' -%}
-      {%- set date = now() + input -%}
+      {%- set date = utcnow() + input -%}
     {%- elif input in states | map(attribute='entity_id') -%}
       {%- if input | has_value and is_state_attr(input, 'device_class', 'duration') -%}
         {%- set duration = true -%}
@@ -388,7 +417,7 @@
       {%- elif input is match('input_datetime') and not state_attr(input, 'has_date') -%}
         {%- set date = today_at(states(input)) -%}
       {%- else -%}
-        {%- set date = states(input) -%}
+        {%- set input = states(input) -%}
       {%- endif -%}
     {%- endif -%}
     {%- if duration and input | is_number -%}
@@ -403,13 +432,12 @@
         }
       -%}
       {%- set sec = input | float * conversion_mapper[duration_unit] | default(1) -%}
-      {%- set date = now() + timedelta(seconds=sec) -%}
+      {%- set date = utcnow() + timedelta(seconds=sec) -%}
     {%- endif -%}
     {%- set date = date | default(input) -%}
     {%- set date = date if date is datetime else date | as_datetime('invalid') -%}
     {%- set compare_date = compare_date if compare_date is datetime else compare_date | as_datetime('invalid') -%}
     {%- set time = time | bool(true) -%}
-    {%- set parts = [parts | int(1), always_show | count] | max -%} 
   {# create namespace to store debug data #}
     {%- set debug = namespace(debug="") -%}
   {# 1: check if date input is correct #}
@@ -446,18 +474,22 @@
       {%- endif -%}
       {%- set always_show = always_show | reject('in', not_use) | list -%}
       {%- set do_use = dur.keys() | reject('in', not_use) | list -%}
+      {%- set parts = [parts | int(1), always_show | count] | max -%}
     {# determine number of milliseconds #}
-      {%- set ms = ((date_max - date_min).total_seconds() * 1000) | round(0, 'ceil')-%}
-    {# 2: Check if the number of milliseconds is more then the duration of the last time part to output #}
-      {%- if do_use and ms < dur[do_use|last] -%}
+      {%- set ms = _elapsed_ms(date_max, date_min) | round(0, 'ceil')-%}
+    {# 2: Check if there are time parts to use, and if the number of milliseconds is more then the duration of the last time part to output #}
+      {%- if not do_use -%}
+        {%- set split_output = dict(error='No time parts left to output') -%}
+      {%- elif ms < dur[do_use|last] -%}
         {%- set split_output = {do_use | last: (ms / dur[do_use|last]) | round(0, round_mode)} -%}
       {%- else -%}
     {# check if it is needed to determine years #}
-      {%- if ms >= dur.day * 365 -%}
-        {#- set numer of years, and set highest date using this number of years #}
-          {%- set yrs = date_max.year - date_min.year - (1 if date_max.replace(year=date_min.year) < date_min else 0) -%}
-          {%- set date_max = date_max.replace(year=date_max.year - yrs) -%}
-          {%- set ms = (date_max - date_min).total_seconds() * 1000 -%}
+      {%- if ms >= dur.day * 365 and not ('year' in not_use and 'month' in not_use) -%}
+        {#- set number of years, and set lowest date using this number of years #}
+          {%- set fmt = '%m%d%H%M%S%f' -%}
+          {%- set yrs = date_max.year - date_min.year - (1 if date_max.strftime(fmt) < date_min.strftime(fmt) else 0) -%}
+          {%- set date_min = _add_years(date_min, yrs) -%}
+          {%- set ms = _elapsed_ms(date_max, date_min) -%}
           {%- set ms_yrs = ms -%}
       {%- endif -%}
       {%- set yrs = yrs | default(0) -%}
@@ -487,14 +519,11 @@
               {%- endif -%}
           {%- endfor -%}
           {%- set date_max, mth = ns.dm, ns.mth -%}
-          {%- set mth = mth + yrs * 12 if 'year' in not_use else mth -%}
-          {%- set ms = (date_max - date_min).total_seconds() * 1000 -%}
         {%- endif -%}
         {%- set mth = mth | default(0) -%}
-        {# prepare for other time parts #}
-          {%- set date_max = date_max.replace(year=date_max.year + yrs) if 'year' in not_use and 'month' in not_use else date_max -%}
+        {%- set mth = mth + yrs * 12 if 'year' in not_use else mth -%}
         {#- set other time period variables #}
-          {%- set ms = ((date_max - date_min).total_seconds() * 1000 + extra_days | default(0) * dur.day) | round(0) -%}
+          {%- set ms = (_elapsed_ms(date_max, date_min) + extra_days | default(0) * dur.day) | round(0) -%}
           {%- set wks = (ms // dur.week) | int -%}
           {%- set days = ((ms % dur.week // dur.day) + (wks * dur.week / dur.day if 'week' in not_use else 0)) | int -%}
           {%- set hrs = ((ms % dur.day // dur.hour) + (days * dur.day / dur.hour if 'day' in not_use else 0)) | int -%}
@@ -519,7 +548,7 @@
             {%- set as_check = always_show | reject('in', to_output) | list | count -%}
             {%- if always_show and as_check > 0 -%}
               {%- set to_reject = to_use | reject('in', to_output) | reject('in', always_show) | list -%}
-              {%- set not_use = not_use + to_output[as_check*-1:] + to_reject -%}
+              {%- set not_use = not_use + (to_output | reject('in', always_show) | list)[as_check*-1:] + to_reject -%}
               {%- set to_output = to_output | reject('in', not_use) | list  + always_show -%}
               {%- set to_output = keys | select('in', to_output) | list + ['extra']-%}
               {%- set output = time_split(date, parts, compare_date, not_use, always_show, time, round_mode) -%}
@@ -533,7 +562,8 @@
                 {%- set remain_part = remain / dur[last] -%}
                 {%- set to_round = 1 if remain_part >= 0.5 and round_mode == 'common' else remain_part | round(0, round_mode) -%}
                 {%- set sec_to_add = ((dur[last] + (dur.day if last in  ['year', 'month'] else 1) - remain) | round(0, 'ceil') * to_round) / 1000 -%}
-                {%- set date_max = [compare_date, date] | max + timedelta(seconds=sec_to_add) -%}
+                {%- set date_max = [compare_date, date] | max -%}
+                {%- set date_max = (date_max.astimezone(utcnow().tzinfo) + timedelta(seconds=sec_to_add)) | as_local if time else date_max + timedelta(seconds=sec_to_add) -%}
                 {%- set date_min = [compare_date, date] | min -%}
                 {%- set output = time_split(date_max, parts, date_min, not_use, always_show, time, 'floor') -%}
                 {%- set output = dict(output.items() | selectattr('0', 'in', do_use)) -%}
@@ -548,10 +578,11 @@
             {%- set zero_values = output.items() | selectattr('1', 'eq', 0) | map(attribute='0') | list -%}
             {%- set reject_list = zero_values | reject('in', always_show) | list -%}
             {%- set split_output = dict(output.items() | selectattr('0', 'in', to_output) | rejectattr('0', 'in', reject_list), **dict(debug=debug.debug) if debug.debug else dict()) | default({always_return: 0}, true) -%}
-          {%- else -%} {{- dict(error='No time parts left to output') -}}
+          {%- else -%}
+            {%- set split_output = dict(error='No time parts left to output') -%}
           {%- endif -%} {# 3 #}
       {%- endif -%} {# 2 #} 
-    {%- else -%}
+    {%- else -%} 
       {%- set split_output = dict(error='Invalid date input') -%}
     {%- endif -%} {# 1 #}
     {%- do returns(split_output) -%}
@@ -605,7 +636,7 @@
     {%- set time_parts = time_split(input, parts, compare_date, not_use, always_show, time, round_mode, duration, duration_unit) -%}
   {# check for error #}
     {%- if 'error' in time_parts -%}
-      {%- set rtp_output = time_parts['error'] -%}
+      {%- set rtp_output = phr.error if time_parts.error == 'Invalid date input' else time_parts.error -%}
     {%- else -%}
     {# convert to phrases #}
       {%- set ns = namespace(phrases=[]) -%}
