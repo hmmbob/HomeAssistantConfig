@@ -525,8 +525,7 @@ cards:
             entity: switch.schuur
             icon: mdi:greenhouse
           - type: custom:mushroom-entity-card
-            entity: switch.sfeerverlichting_tuin
-            name: Sfeerverlichting voorzijde
+            entity: switch.winterversiering
             icon: mdi:string-lights
             tap_action:
               action: toggle

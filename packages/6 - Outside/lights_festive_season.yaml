@@ -1,13 +1,11 @@
 lights_festive_season_package:
-  # Restored from .archive/packages/lights_festive_season.yaml.
-  # Native time/sun triggers replace the old schedule sensor and single-member group.
   automation:
     - id: festive_lights_turn_on_or_off
       alias: "Zet de winterversiering aan of uit"
       description: >-
-        Sfeerverlichting voorzijde aan van 06:30 tot 30 minuten na zonsopkomst,
+        Winterversiering aan van 06:30 tot 30 minuten na zonsopkomst,
         en van 1 uur voor zonsondergang tot 23:00. Herstel het schema na een
-        HA-start of wanneer de schakelaar weer beschikbaar is. Handmatig
+        HA-start of wanneer een schakelaar weer beschikbaar is. Handmatig
         schakelen blijft mogelijk tot het volgende schakelmoment.
       mode: restart
       triggers:
@@ -31,7 +29,9 @@ lights_festive_season_package:
           event: start
         - alias: Schakelaar is weer beschikbaar
           trigger: state
-          entity_id: switch.sfeerverlichting_tuin
+          entity_id:
+            - switch.kerstster
+            - switch.sfeerverlichting_tuin
           from:
             - "unavailable"
             - "unknown"
@@ -56,8 +56,8 @@ lights_festive_season_package:
           then:
             - action: switch.turn_on
               target:
-                entity_id: switch.sfeerverlichting_tuin
+                entity_id: switch.winterversiering
           else:
             - action: switch.turn_off
               target:
-                entity_id: switch.sfeerverlichting_tuin
+                entity_id: switch.winterversiering
