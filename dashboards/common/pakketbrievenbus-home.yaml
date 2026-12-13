@@ -1,0 +1,22 @@
+type: vertical-stack
+cards:
+  - !include pakketbrievenbus-card.yaml
+
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: input_boolean.pakketbrievenbus_bevat_pakket
+        state: "on"
+    card:
+      type: shortcut
+      label: Markeer als leeg
+      icon: mdi:package-variant
+      tap_action:
+        action: perform-action
+        perform_action: automation.trigger
+        target:
+          entity_id: automation.pakketbrievenbus_geleegd
+        data:
+          skip_condition: false
+        confirmation:
+          text: De pakketbrievenbus als leeg markeren en de melding wissen?

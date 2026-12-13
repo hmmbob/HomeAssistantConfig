@@ -535,4 +535,4 @@ cards:
       - type: heading
         heading: Pakketbrievenbus
         icon: mdi:package-check
-      - !include common/pakketbrievenbus-card.yaml
+      - !include common/pakketbrievenbus-home.yaml

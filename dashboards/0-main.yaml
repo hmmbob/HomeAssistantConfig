@@ -67,7 +67,7 @@ cards:
                         style: !include common/uix-popup-size.yaml
                         target: none
                         title: Pakketbrievenbus
-                        card: !include common/pakketbrievenbus-card.yaml
+                        card: !include common/pakketbrievenbus-home.yaml
               - type: weather
                 entity: weather.verwachtingen
                 show_conditions: true
