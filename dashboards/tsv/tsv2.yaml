@@ -149,7 +149,7 @@ cards:
             allowlist: "B[a-zA-Z]{5}\\s(vrij|werken)"
           - entity: calendar.familie
             accent_color: "#d98b04" # Exclude everything included above
-            blocklist: "tafel dekken|vakantie|verjaardag|trouwdag|B[a-zA-Z]{5}\\s(vrij|werken)|Picnic"
+            blocklist: "tafel dekken|vakantie|verjaardag|trouwdag|B[a-zA-Z]{5}\\s(vrij|werken)|Picnic|Jumbo"
         date_vertical_alignment: top
         day_font_size: "24px"
         day_separator_color: "#03a9f430"
@@ -164,38 +164,39 @@ cards:
         show_location: false
         show_single_allday_time: false
         split_multiday_events: true
+        time_position: title
+        title_max_lines: 1
         today_indicator: glow
         today_indicator_position: "7px 27px"
         vertical_line_width: 5px
-        uix: # Show time inline
-          style: |
-            div.event-content {
-              display: grid;
-              grid-template-areas: 
-                "title time"
-                "location location";
-              grid-template-columns: 1fr auto;
-              column-gap: 10px;
-              row-gap: 0px;
-            }
-            div.summary {
-              grid-area: title;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            }
-            div.time {
-              grid-area: time;
-              white-space: nowrap;
-            }
-            div.location {
-              grid-area: location;
-              white-space: normal;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            }
-            div.time-location {
-              display: contents;
-            }
         tap_action:
-          action: navigate
-          navigation_path: /tsv-dashboards/calendar
+          action: overlay
+        event_tap_action:
+          action: none
+        allow_event_edit: false
+        allow_event_delete: false
+        overlay:
+          view: column
+          days_to_show: 7
+          show_location: true
+          filter_duplicates: merge_locations
+          title_max_lines: 0
+          time_position: below
+          event_tap_action:
+            action: details
+          hold_action:
+            action: refresh
+          day_tap_action:
+            action: none
+          toolbar:
+            show: true
+            size: large
+            view_switcher: false
+            view_switcher_layouts: [column]
+            add_event: false
+            legend: false
+            search: false
+            refresh: false
+          column:
+            min_days_to_show: 7
+            min_days_fallback: cramp
