@@ -533,6 +533,13 @@ cards:
               action: toggle
             hold_action:
               action: more-info
+          - type: custom:mushroom-entity-card
+            entity: switch.kerstster
+            icon: mdi:star
+            tap_action:
+              action: toggle
+            hold_action:
+              action: more-info
 
       - type: heading
         heading: Pakketbrievenbus

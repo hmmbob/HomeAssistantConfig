@@ -30,8 +30,8 @@ lights_festive_season_package:
         - alias: Schakelaar is weer beschikbaar
           trigger: state
           entity_id:
-            - switch.kerstster
             - switch.sfeerverlichting_tuin
+            - switch.kerstboom_afdak
           from:
             - "unavailable"
             - "unknown"
@@ -61,3 +61,75 @@ lights_festive_season_package:
             - action: switch.turn_off
               target:
                 entity_id: switch.winterversiering
+
+    - id: christmas_star_turn_on_or_off
+      alias: "Zet de kerstster aan of uit"
+      description: >-
+        Doordeweeks aan van 06:30 tot 30 minuten na zonsopkomst en van
+        1 uur voor zonsondergang tot 23:00. Op zaterdag en zondag blijft
+        de kerstster aan van 06:30 tot 23:00.
+      mode: restart
+      triggers:
+        - alias: Start van de ochtend of einde van de avond
+          trigger: time
+          at:
+            - "06:30:00"
+            - "23:00:00"
+        - alias: Een halfuur na zonsopkomst
+          trigger: sun.sunrise
+          id: zon
+          options:
+            offset: "00:30:00"
+            offset_type: after
+        - alias: Een uur voor zonsondergang
+          trigger: sun.sunset
+          id: zon
+          options:
+            offset: "01:00:00"
+            offset_type: before
+        - alias: Home Assistant is gestart
+          trigger: homeassistant
+          event: start
+        - alias: Kerstster is weer beschikbaar
+          trigger: state
+          entity_id: switch.kerstster
+          from:
+            - "unavailable"
+            - "unknown"
+          to:
+            - "on"
+            - "off"
+      conditions:
+        - alias: Zonnemomenten gelden alleen op werkdagen
+          condition: or
+          conditions:
+            - condition: not
+              conditions:
+                - condition: trigger
+                  id: zon
+            - condition: time
+              weekday: [mon, tue, wed, thu, fri]
+      actions:
+        - alias: Schakel volgens het dag- en weekschema
+          if:
+            - condition: time
+              after: "06:30:00"
+              before: "23:00:00"
+            - condition: or
+              conditions:
+                - condition: time
+                  weekday: [sat, sun]
+                - condition: sun
+                  before: sunrise
+                  before_offset: "00:30:00"
+                - condition: sun
+                  after: sunset
+                  after_offset: "-01:00:00"
+          then:
+            - action: switch.turn_on
+              target:
+                entity_id: switch.kerstster
+          else:
+            - action: switch.turn_off
+              target:
+                entity_id: switch.kerstster
