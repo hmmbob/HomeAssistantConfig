@@ -2,6 +2,5 @@ title: TSV
 views:
   - !include tsv1.yaml
   - !include tsv2.yaml
-  - !include calendar.yaml
   - !include 90-cast-picnic-delivery-eta.yaml
   - !include 91-cast-picnic-order-closing.yaml
