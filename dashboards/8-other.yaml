@@ -466,6 +466,8 @@ cards:
             hold_action:
               action: more-info
 
+      - !include common/pool-planning.yaml
+
       - type: heading
         heading: Tuin
         icon: mdi:flower

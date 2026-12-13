@@ -1,0 +1,202 @@
+type: conditional
+conditions:
+  - condition: user
+    users:
+      - 510b1afef60640d7a220711c50b2192a # Bob
+card:
+  type: markdown
+  content: |
+    {%- set plan = 'sensor.zwembad_pompplanning' -%}
+    {%- set pump = 'switch.pool_controller_pomp' -%}
+    {%- set timer = 'timer.zwembad_vorstronde' -%}
+    {%- set stamp = (as_timestamp(now()) | int // 60) * 60 -%}
+    {%- set end = state_attr(plan, 'einde') | int(0) -%}
+    {%- set ready = has_value(plan) and end > stamp and stamp - (state_attr(plan, 'gemaakt') | int(0)) < 720 -%}
+    {%- set running = is_state(timer, 'active') and is_state(pump, 'on') -%}
+    {%- set until = as_timestamp(state_attr(timer, 'finishes_at'), 0) | int if running else 0 -%}
+    {# Ignore a few seconds of relay latency at a tariff boundary. #}
+    {%- if until % 900 < 10 and until - until % 900 > stamp -%}
+      {%- set until = until - until % 900 -%}
+    {%- endif -%}
+    {%- set hours = states('sensor.zwembad_filtratietijd_sinds_middag') | float(none) -%}
+    {%- set winter = states('input_boolean.zwembad_winterregeling') -%}
+    {%- set summer = states('switch.pool_controller_pomp_automatisch_schema') -%}
+    {%- set enabled = winter == 'on' and summer == 'off' -%}
+    {%- set frost = is_state(plan, 'vorst') -%}
+    {%- set midnight = as_timestamp(today_at('00:00') + timedelta(days=1)) -%}
+    {%- set periods = (state_attr(plan, 'tijdvakken') or []) if ready and enabled else [] -%}
+    {%- set current = [[stamp, until]] if until > stamp else [] -%}
+    {%- set upcoming = periods | selectattr(0, 'ge', until) | selectattr(1, 'gt', stamp) | list -%}
+    {%- set minutes = (hours * 60) | round | int if hours is number else none -%}
+    {%- macro clock(t) -%}{{ t | timestamp_custom('%H:%M', true) }}{%- endmacro -%}
+    {%- macro cents(p) -%}{{ ('%.2f' | format(p * 100)) | replace('.', ',') if p is number else '—' }}{%- endmacro -%}
+    {%- macro degrees(t) -%}{{ (t | round(1) | string) | replace('.0','') | replace('.', ',') if t is number else '—' }}{%- endmacro -%}
+    {%- set status -%}
+      {%- if summer == 'on' -%}Zomerschema actief
+      {%- elif winter == 'off' -%}Winterregeling uit
+      {%- elif not enabled or not has_value(pump) -%}Pomp niet bereikbaar
+      {%- elif until > stamp -%}Draait tot {{ clock(until) }}
+      {%- elif is_state(pump, 'on') -%}Pomp aan zonder eindtijd
+      {%- elif not ready -%}Planning wordt bijgewerkt
+      {%- elif upcoming -%}Volgende ronde {{ 'morgen ' if upcoming[0][0] >= midnight else '' }}om {{ clock(upcoming[0][0]) }}
+      {%- elif minutes is none -%}Wachten op draaitijd
+      {%- elif minutes >= 119 -%}Dagdoel bereikt
+      {%- else -%}Geen ronde ingepland
+      {%- endif -%}
+    {%- endset -%}
+    <section>
+    <header>
+    <ha-icon icon="mdi:{{ 'pump' if running else 'calendar-clock' }}"></ha-icon>
+    <div><strong>Pompplanning</strong><small>{{ status }}</small></div>
+    {%- if enabled and ready -%}
+    <aside><ha-icon icon="mdi:{{ 'snowflake' if frost else 'lightning-bolt' }}"></ha-icon>{{ 'Vorst' if frost else 'Laagste prijs' }}</aside>
+    {%- endif -%}
+    </header>
+    {%- if enabled -%}
+    {%- if minutes is number -%}
+    <figure><figcaption><span>Sinds 15:00</span><span><b>{{ minutes }}</b> / 120 min</span></figcaption><div></div></figure>
+    {%- endif -%}
+    {%- if current or upcoming -%}
+    {%- set price = 'sensor.zonneplan_template_price_sensor' -%}
+    {%- set prices = (state_attr(price, 'prices_today') or []) + (state_attr(price, 'prices_tomorrow') or []) -%}
+    {%- set rates = dict(zip(prices | map(attribute='time') | map('as_timestamp') | map('int'), prices | map(attribute='price'))) -%}
+    {%- set temperatures = dict(state_attr('sensor.zwembad_buitenvorst', 'verwachting') or []) -%}
+    {%- set group = namespace(day='', incomplete=false) -%}
+    {%- for a, b in current + upcoming -%}
+      {%- set day = 'Vandaag' if a < midnight else 'Morgen' -%}
+      {%- if day != group.day -%}
+        {%- set group.day = day -%}
+        <nav><b>{{ day }}</b><span>ct/kWh</span><span>Buiten</span></nav>
+      {%- endif -%}
+      {%- set block = namespace(total=0, priced=true, temps=[], complete=true, rows=[]) -%}
+      {%- for t in range(a - a % 900, b, 900) -%}
+        {%- set left = [a, t] | max -%}
+        {%- set right = [b, t + 900] | min -%}
+        {%- set p = rates.get(t) -%}
+        {%- set temp = temperatures.get(t - t % 3600) -%}
+        {%- if p is number -%}
+          {%- set block.total = block.total + p * (right - left) -%}
+        {%- else -%}
+          {%- set block.priced = false -%}
+        {%- endif -%}
+        {%- if temp is number -%}
+          {%- set block.temps = block.temps + [temp] -%}
+        {%- else -%}
+          {%- set block.complete = false -%}
+        {%- endif -%}
+        {%- set row -%}
+          <div><span>{{ clock(left) }}–{{ clock(right) }}</span><span>{{ cents(p) }}</span><span>{{ degrees(temp) }} °C</span></div>
+        {%- endset -%}
+        {%- set block.rows = block.rows + [row] -%}
+      {%- endfor -%}
+      {%- set group.incomplete = group.incomplete or not (block.priced and block.complete) -%}
+      {%- set avg = cents(block.total / (b - a)) if block.priced else '—' -%}
+      {%- set low = block.temps | min if block.complete else none -%}
+      {%- set high = block.temps | max if block.complete else none -%}
+      {%- set forecast = degrees(low) ~ (' tot ' ~ degrees(high) if low != high else '') -%}
+      <details>
+      <summary>
+      <b>{{ 'Nu' if b == until else clock(a) }}–{{ clock(b) }}</b>
+      <span>{{ avg }}</span>
+      <span>{{ forecast }} °C</span>
+      <ha-icon icon="mdi:chevron-down"></ha-icon>
+      </summary>
+      <article>{{ block.rows | join('') }}</article>
+      </details>
+    {%- endfor -%}
+    {%- if group.incomplete -%}<footer>— Gegevens nog niet beschikbaar</footer>{%- endif -%}
+    {%- elif ready -%}
+    <footer>Nieuwe planning {{ 'morgen' if end > as_timestamp(today_at('15:00')) else 'vandaag' }} om 15:00</footer>
+    {%- endif -%}
+    {%- endif -%}
+    </section>
+  uix:
+    style:
+      .: |
+        ha-card {
+          --pool: var(--primary-color);
+          --tint: color-mix(in srgb, var(--pool) 9%, transparent);
+          --quiet: var(--secondary-text-color);
+          --line: color-mix(in srgb, var(--primary-text-color) 10%, transparent);
+          --progress: {{ [100, (states('sensor.zwembad_filtratietijd_sinds_middag') | float(0) * 50) | round(1)] | min }}%;
+        }
+        ha-markdown { padding: 14px 16px; }
+      ha-markdown$: |
+        section {
+          container-type: inline-size;
+          font-size: 14px;
+          line-height: 1.4;
+          font-variant-numeric: tabular-nums;
+          color: var(--primary-text-color);
+        }
+        header, aside, figcaption { display: flex; align-items: center; }
+        header { gap: 10px; }
+        header > ha-icon {
+          color: var(--pool);
+          display: grid;
+          place-items: center;
+          background: var(--tint);
+          width: 40px;
+          height: 40px;
+          border-radius: 50%;
+          flex: none;
+          --mdc-icon-size: 22px;
+        }
+        strong { font-size: 15px; font-weight: 600; }
+        small, footer { display: block; color: var(--quiet); font-size: 12px; }
+        aside {
+          gap: 3px;
+          margin-left: auto;
+          padding: 4px 9px 4px 6px;
+          font-size: 12px;
+          font-weight: 500;
+          border-radius: 20px;
+          background: var(--tint);
+          color: var(--pool);
+          white-space: nowrap;
+          --mdc-icon-size: 16px;
+        }
+        figure { margin: 14px 0 2px; }
+        figcaption, nav, article { font-size: 12px; color: var(--quiet); }
+        figcaption { justify-content: space-between; margin-bottom: 6px; }
+        figcaption b { font-size: 13px; color: var(--primary-text-color); }
+        figure div { height: 5px; background: var(--line); border-radius: 4px; }
+        figure div::before {
+          display: block;
+          content: "";
+          width: var(--progress, 0%);
+          height: 100%;
+          border-radius: inherit;
+          background: linear-gradient(90deg, var(--pool), #12b8b0);
+        }
+        nav, summary, article > div {
+          display: grid;
+          grid-template-columns: minmax(94px, 1fr) 21% 31% 18px;
+          align-items: center;
+          gap: 3px;
+          text-align: right;
+        }
+        nav { margin: 15px 0 1px; }
+        nav b, summary b, article span:first-child { text-align: left; }
+        nav b { font-weight: 500; }
+        details { border-bottom: 1px solid var(--line); }
+        details:last-child { border: 0; margin-bottom: -7px; }
+        summary { cursor: pointer; min-height: 42px; list-style: none; }
+        summary::-webkit-details-marker { display: none; }
+        summary b { font-weight: 600; }
+        summary ha-icon { color: var(--quiet); --mdc-icon-size: 18px; }
+        summary:hover, details[open] summary, details[open] summary ha-icon { color: var(--pool); }
+        details[open] summary ha-icon { transform: rotate(180deg); }
+        article { background: var(--tint); margin: 0 -7px 8px; padding: 5px 7px; border-radius: 9px; }
+        article > div { min-height: 30px; }
+        footer { margin-top: 12px; }
+        @container (max-width: 325px) {
+          header { gap: 7px; }
+          aside { font-size: 11px; padding: 3px 6px; }
+          summary { font-size: 13px; }
+          header > ha-icon { width: 34px; height: 34px; }
+        }
+        @container (max-width: 275px) {
+          header > ha-icon { display: none; }
+          nav, summary, article > div { grid-template-columns: 1fr 20% 28% 16px; }
+        }
