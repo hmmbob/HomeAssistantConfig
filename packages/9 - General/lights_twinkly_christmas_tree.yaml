@@ -1,0 +1,84 @@
+lights_twinkly_christmas_tree_package:
+  automation:
+    - id: twinkly_christmas_tree_lighting
+      alias: "Schakel de Twinkly-kerstboom"
+      description: >-
+        Zet de kerstboom aan bij de ochtendverlichting of bij thuiskomst
+        tussen 06:00 en 21:00. Zet hem uit als iedereen weg is, of als
+        vanaf 21:00 de overige lampen beneden uit zijn.
+      mode: queued
+      triggers:
+        - alias: De ochtendverlichting gaat aan
+          trigger: event
+          event_type: automation_triggered
+          event_data:
+            item_id: turn_on_livingroom_lights_on_motion_when_dark
+          id: aan
+        - alias: Iemand komt thuis
+          trigger: zone.entered
+          target:
+            entity_id:
+              - person.bob
+              - !secret person_mw
+              - !secret person_puber
+              - !secret person_mini
+          options:
+            zone: zone.home
+          id: aan
+        - alias: De laatste persoon is vertrokken
+          trigger: zone.occupancy_cleared
+          options:
+            zone: zone.home
+          id: weg
+        - alias: De laatste lamp beneden is uitgegaan
+          trigger: light.turned_off
+          target:
+            entity_id: &twinkly_bedtime_lights
+              - light.verlichting_woonkamer
+              - light.verlichting_eetkamer
+              - light.alle_lampen_salon
+              - light.gang
+          options:
+            behavior: all
+          id: nacht
+        - alias: Controleer om 23:00 of de lampen al uit zijn
+          trigger: time
+          at: "23:00:00"
+          id: nacht
+      actions:
+        - choose:
+            - alias: Zet de kerstboom overdag aan
+              conditions:
+                - condition: trigger
+                  id: aan
+                - condition: time
+                  after: "06:00:00"
+                  before: "21:00:00"
+              sequence:
+                - action: light.turn_on
+                  target:
+                    entity_id: light.twinkly_kerstboom_boven
+            - alias: Zet de kerstboom uit als iedereen weg is
+              conditions:
+                - condition: trigger
+                  id: weg
+              sequence:
+                - action: light.turn_off
+                  target:
+                    entity_id: light.twinkly_kerstboom_boven
+            - alias: Zet de kerstboom uit als de andere lampen voor de nacht uit zijn
+              conditions:
+                - condition: trigger
+                  id: nacht
+                - condition: time
+                  after: "21:00:00"
+                  before: "06:00:00"
+                - condition: light.is_off
+                  target:
+                    entity_id: *twinkly_bedtime_lights
+                  options:
+                    behavior: all
+              sequence:
+                - action: light.turn_off
+                  target:
+                    entity_id: light.twinkly_kerstboom_boven
