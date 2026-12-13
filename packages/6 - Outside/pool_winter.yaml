@@ -25,8 +25,44 @@ pool_winter_package:
       entity_id: switch.pool_controller_pomp
       state: "on"
       type: time
-      start: "{{ today_at('12:00') - timedelta(days=1 if now() < today_at('12:00') else 0) }}"
+      start: "{{ today_at('15:00') - timedelta(days=1 if now() < today_at('15:00') else 0) }}"
       end: "{{ now() }}"
+
+  command_line:
+    - sensor:
+        name: Zwembad pompplanning
+        unique_id: zwembad_pompplanning
+        # The weather update requests a new plan every five minutes.
+        scan_interval: 300
+        command_timeout: 10
+        command: >-
+          python3 '/config/packages/6 - Outside/pool_plan.py'
+          {% set weather = 'sensor.zwembad_buitenvorst' -%}
+          {% set prices = 'sensor.zonneplan_template_price_sensor' -%}
+          {% set stamp = as_timestamp(now()) | int -%}
+          {% set start = today_at('15:00') - timedelta(days=1 if now() < today_at('15:00') else 0) -%}
+          {% set fresh = stamp - (as_timestamp(states(weather), 0) | int) < 720 -%}
+          {{ dict(now=stamp, start=as_timestamp(start) | int,
+                  end=as_timestamp(start + timedelta(days=1)) | int,
+                  hours=states('sensor.zwembad_filtratietijd_sinds_middag') | float(none),
+                  locked=as_timestamp(state_attr('timer.zwembad_vorstronde', 'finishes_at'), 0) | int,
+                  stopped=state_attr('input_datetime.zwembad_laatste_pompstop', 'timestamp') | int(0),
+                  since=state_attr(weather, 'vorst_sinds') | int(0),
+                  temperature=(state_attr(weather, 'temperatuur') | float(-4) if fresh else -4),
+                  forecast=(state_attr(weather, 'verwachting') or [] if fresh else []),
+                  prices=(state_attr(prices, 'prices_today') or []) + (state_attr(prices, 'prices_tomorrow') or []))
+             | to_json | base64_encode }}
+        value_template: "{{ value_json.mode }}"
+        json_attributes:
+          - gemaakt
+          - einde
+          - start
+          - stop
+          - blokken
+          - tijdvakken
+          - prijzen_volledig
+          - verwachting_volledig
+          - resterend_minuten
 
   template:
     - triggers:
@@ -56,12 +92,34 @@ pool_winter_package:
             type: hourly
           response_variable: forecast_result
           continue_on_error: true
+        - variables:
+            verwachting: >-
+              {% set source = 'weather.verwachtingen' %}
+              {% set hours = (forecast_result | default({}, true)).get(source, {}).get('forecast') or [] %}
+              {% set ns = namespace(data=[]) %}
+              {% if has_value(source) and stamp - as_timestamp(states[source].last_reported, 0) < 2100 %}
+                {% for item in hours if item is mapping and item.get('temperature') is number %}
+                  {% set t = as_timestamp(item.get('datetime'), 0) | int %}
+                  {% if stamp - stamp % 3600 <= t < stamp + 25 * 3600 %}
+                    {% set ns.data = ns.data + [[t, item.temperature]] %}
+                  {% endif %}
+                {% endfor %}
+              {% endif %}
+              {{ ns.data | sort }}
+            temperatuur: >-
+              {% set local = metingen.coldest if metingen.coldest is number else -4 %}
+              {{ [local, verwachting[0][1]] | min if verwachting and verwachting[0][0] <= stamp else local }}
       sensor:
         - name: Zwembad buitenvorst
           unique_id: pool_winter_outside_frost
           state: "{{ stamp | as_datetime }}"
           attributes:
             metingen: "{{ metingen }}"
+            verwachting: "{{ verwachting }}"
+            temperatuur: "{{ temperatuur }}"
+            vorst_sinds: >-
+              {% set previous = state_attr('sensor.zwembad_buitenvorst', 'vorst_sinds') | int(0) %}
+              {{ (previous or stamp) if temperatuur < -1 else 0 }}
             advies: >-
               {% from 'pool_winter.jinja' import frost_advice %}
               {% set advise = frost_advice | as_function %}
@@ -72,7 +130,7 @@ pool_winter_package:
   automation:
     - id: zwembad_ha_winterpomp
       alias: Zwembad winterpomp regelen
-      description: "HA schakelt de handmatige pomp. Het lokale zomerschema heeft voorrang."
+      description: "Plan vanaf 15.00 uur twee uur filtratie inclusief vorstrondes. Het lokale zomerschema heeft voorrang."
       mode: queued
       max: 10
       triggers:
@@ -87,8 +145,14 @@ pool_winter_package:
             - input_boolean.zwembad_winterregeling
             - timer.zwembad_vorstronde
             - sensor.pool_controller_watertemperatuur
-            - sensor.zwembad_buitenvorst
           to: null
+        - trigger: state
+          entity_id: sensor.zwembad_buitenvorst
+          to: null
+          id: weather_updated
+        - trigger: state
+          entity_id: sensor.zwembad_pompplanning
+          attribute: gemaakt
         - trigger: state
           entity_id: select.schuur_pool_controller_pomp_modus
           from: Handmatig aan
@@ -135,42 +199,60 @@ pool_winter_package:
           state: "off"
         - condition: template
           value_template: "{{ has_value('switch.pool_controller_pomp') and has_value('select.schuur_pool_controller_pomp_modus') }}"
+        - if:
+            - condition: trigger
+              id: weather_updated
+            - condition: template
+              value_template: "{{ has_value('sensor.zwembad_buitenvorst') }}"
+            - condition: state
+              entity_id: input_boolean.zwembad_winterregeling
+              state: "on"
+            - condition: state
+              entity_id: switch.pool_controller_pomp
+              state: "off"
+          then:
+            - action: homeassistant.update_entity
+              target:
+                entity_id: sensor.zwembad_pompplanning
+              continue_on_error: true
         - variables:
             pump: switch.pool_controller_pomp
             active: "{{ is_state(pump, 'on') }}"
             winter: "{{ is_state('input_boolean.zwembad_winterregeling', 'on') }}"
             stamp: "{{ as_timestamp(now()) | int }}"
-            advice: "{{ state_attr('sensor.zwembad_buitenvorst', 'advies') or {} }}"
-            advice_valid: "{{ advice.get('expires', 0) > stamp }}"
-            onset: "{{ advice.get('onset', 0) if advice_valid else 0 }}"
-            cold_until: "{{ advice.get('cold_until', 0) if advice_valid else 0 }}"
-            frost: >-
-              {{ not advice_valid or (0 < onset <= stamp
-                 and not (advice.get('restoring', false) and cold_until <= stamp)) }}
+            weather: sensor.zwembad_buitenvorst
+            plan: sensor.zwembad_pompplanning
             water: "{{ states('sensor.pool_controller_watertemperatuur') | float(none) }}"
             urgent: "{{ water is number and water <= (2.75 if active else 2.5) }}"
-            stopped: "{{ state_attr('input_datetime.zwembad_laatste_pompstop', 'timestamp') | float(0) }}"
-            hours: "{{ states('sensor.zwembad_filtratietijd_sinds_middag') | float(none) }}"
-            # For a continuous frost period, measure the pause from the actual relay stop.
-            deadline: "{{ ([stopped, onset] | max) | int + 3 * 3600 }}"
-            # The minute trigger leaves at least ten seconds for the start command.
-            start_by: "{{ ((deadline - 10) // 60) * 60 }}"
-            normal_room: "{{ hours is number and hours * 60 + 30 <= 122 }}"
-            planned: >-
-              {% if winter and frost and not active %}
-                {% if normal_room and stamp < start_by and start_by - stamp <= 30 * 60 and cold_until > deadline %}
-                  {% from 'pool_winter.jinja' import round_start %}
-                  {% set price_sensor = 'sensor.zonneplan_template_price_sensor' %}
-                  {% set prices = (state_attr(price_sensor, 'prices_today') or [])
-                                  + (state_attr(price_sensor, 'prices_tomorrow') or []) %}
-                  {% set last_quarter = start_by - start_by % 900 %}
-                  {{ (round_start | as_function)(prices, last_quarter - 900, quarters=3) if prices else start_by }}
-                {% else %}
-                  {{ start_by }}
-                {% endif %}
-              {% else %}0{% endif %}
-            due: "{{ planned > 0 and planned <= stamp }}"
-            demand: "{{ winter and (urgent or due or (active and is_state('timer.zwembad_vorstronde', 'active'))) }}"
+            stopped: "{{ state_attr('input_datetime.zwembad_laatste_pompstop', 'timestamp') | int(0) }}"
+            # Independent of the planner and tariffs, including after a restart.
+            observed: "{{ state_attr(weather, 'metingen') or {} }}"
+            fresh: >-
+              {{ stamp - as_timestamp(states(weather), 0) < 720
+                 and observed.get('coldest') is number }}
+            temp: "{{ state_attr(weather, 'temperatuur') | float(-4) if fresh else -4 }}"
+            since: "{{ state_attr(weather, 'vorst_sinds') | int(0) if fresh else 0 }}"
+            pause: "{{ 7200 if temp <= -4 else 10800 if temp <= -2.5 else 14400 }}"
+            # A template reload briefly removes the weather entity. Only the
+            # minute watchdog may declare a fault after a grace period.
+            fault: >-
+              {{ not fresh and trigger is defined and trigger.platform | default('') == 'time_pattern'
+                 and (states[weather] is none or stamp - as_timestamp(states[weather].last_changed) >= 60
+                      or (has_value(weather) and observed.get('coldest') is none)) }}
+            # Start in the minute of the deadline, including an exact
+            # quarter boundary. Starting a minute early shifts every later run.
+            overdue: >-
+              {{ (fresh or fault) and temp < -1
+                 and stamp // 60 >= (([stopped, since] | max) + pause) // 60 }}
+            planned: "{{ state_attr(plan, 'start') | int(0) }}"
+            due: >-
+              {{ has_value(plan) and (fresh or fault) and stamp - (state_attr(plan, 'gemaakt') | int(0)) < 720
+                 and stamp < state_attr(plan, 'einde') | int(0)
+                 and stopped < planned and planned <= stamp < planned + 90 }}
+            duration: "{{ [1800, (state_attr(plan, 'stop') | int(0)) - stamp] | max if due else 1800 }}"
+            demand: >-
+              {{ winter and (urgent or (not active and (due or overdue))
+                 or (active and is_state('timer.zwembad_vorstronde', 'active'))) }}
         - choose:
             - conditions: "{{ demand and not active and is_state('input_boolean.zwembad_automatische_vorstronde', 'off') }}"
               sequence:
@@ -187,6 +269,8 @@ pool_winter_package:
                   target:
                     entity_id: input_boolean.zwembad_automatische_vorstronde
                 - action: timer.start
+                  data:
+                    duration: "{{ duration }}"
                   target:
                     entity_id: timer.zwembad_vorstronde
             - conditions: >-
