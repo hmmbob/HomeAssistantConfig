@@ -1,0 +1,25 @@
+analyze_camera:
+  name: Analyseer camerabeeld
+  description: Stuur een foto van maximaal 1 MiB direct mee naar Google Gemini. Geeft de beschrijving en de verwerkingstijd in milliseconden terug.
+  fields:
+    entity_id:
+      name: Camera
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: camera
+    ai_task:
+      name: Gemini-taak
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: ai_task
+              integration: google_generative_ai_conversation
+    instructions:
+      name: Opdracht
+      required: true
+      selector:
+        text:
+          multiline: true

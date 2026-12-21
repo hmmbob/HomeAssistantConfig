@@ -1,4 +1,6 @@
 doorbell_package:
+  gemini_inline:
+
   input_boolean:
     enable_deurbel:
       name: "Deurbel"
@@ -63,51 +65,42 @@ doorbell_package:
                         visibility: public
             - alias: Analyseer deurbelfoto met AI
               sequence:
-                - alias: Genereer AI beschrijving van bezoeker
-                  action: ai_task.generate_data
+                - alias: Bereid de analyse voor
+                  variables:
+                    response: {}
+                    instructions: >-
+                      Wie staat er voor de deur? Antwoord uitsluitend met 'Bezoeker', 'Bezorger',
+                      'Geen persoon te zien' of 'Onbekend'. Let op pakketten en tassen.
+                      Voeg bij een bezorger de bedrijfsnaam toe als die uit kleding, logo
+                      of voertuig blijkt (PostNL, DHL, Picnic).
+                - alias: Stuur de foto direct mee met de Gemini-opdracht
+                  action: gemini_inline.analyze_camera
                   response_variable: response
                   continue_on_error: true
-                  data: &doorbell_ai_request
-                    entity_id: ai_task.google_ai_task
-                    task_name: Voordeur AI analyse
-                    instructions: |-
-                      Beoordeel de bijgevoegde deurbelfoto. Is het een bezorger (heeft de persoon een pakket/doos vast?) of een bezoeker?
-                      Als het een bezorger is, schat dan het bedrijf in op basis van kleding (PostNL: oranje; DHL: geel; Picnic: rood/tassen)
-                      en/of voertuig (PostNL: witte bus; DHL: gele bus). Antwoord kort in het Nederlands. Zeg 'Geen persoon te zien' of 'Onbekend'
-                      indien nodig. Beschrijf de scene niet
-                    attachments:
-                      media_content_id: media-source://camera/camera.voordeur_vloeiend
-                      media_content_type: image/jpeg
-                      metadata:
-                        title: Voordeur Vloeiend
-                        thumbnail: /api/camera_proxy/camera.voordeur_vloeiend
-                        media_class: image
-                        children_media_class: null
-                        navigateIds:
-                          - media_content_type: app
-                            media_content_id: media-source://camera
-                - alias: Probeer AI-beschrijving opnieuw na een tijdelijke fout
+                  data:
+                    entity_id: camera.voordeur_vloeiend
+                    ai_task: ai_task.deurbel_ai
+                    instructions: "{{ instructions }}"
+                - alias: Gebruik bij een fout de standaard AI-taak
                   if:
-                    - >-
-                      {% set result = response.data if response is defined and response.data is defined else '' %}
-                      {{ result | string | trim | length == 0 }}
+                    - "{{ not (response.data | default('', true) | trim) }}"
                   then:
-                    - alias: Wacht kort voor tweede AI-poging
-                      delay: "00:00:05"
-                    - alias: Genereer AI-beschrijving opnieuw
+                    - alias: Analyseer via de standaard Gemini-integratie
                       action: ai_task.generate_data
                       response_variable: response
                       continue_on_error: true
-                      data: *doorbell_ai_request
+                      data:
+                        entity_id: ai_task.deurbel_ai
+                        task_name: Voordeur AI analyse
+                        instructions: "{{ instructions }}"
+                        attachments:
+                          - media_content_id: media-source://camera/camera.voordeur_vloeiend
+                            media_content_type: image/jpeg
                 - alias: Kies AI-resultaat of fallbacktekst
                   variables:
                     ai_message: >-
-                      {% set result = response.data if response is defined and response.data is defined else '' %}
-                      {% if result | string | trim | length > 0 %}
-                        {{ result }}
-                      {% else %}
-                        AI-beschrijving tijdelijk niet beschikbaar. Open de camerabeelden om te zien wie er aanbelt.
-                      {% endif %}
+                      {{ response.data | default('', true) | trim
+                         or 'AI-beschrijving tijdelijk niet beschikbaar. Open de camerabeelden om te zien wie er aanbelt.' }}
                 - alias: Werk notificaties bij met AI beschrijving
                   repeat:
                     for_each: "{{ notification_recipients }}"
