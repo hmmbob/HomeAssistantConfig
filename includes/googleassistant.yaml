@@ -56,6 +56,10 @@ entity_config:
     expose: true
     room: "Salon"
   ## Dining room
+  light.eetkamer_tafel:
+    name: "Eetkamer tafel"
+    expose: true
+    room: "Eetkamer"
   light.spots_eetkamer:
     name: "Spots eetkamer"
     expose: true
