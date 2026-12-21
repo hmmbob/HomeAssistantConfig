@@ -81,6 +81,10 @@ entity_config:
     room: "Badkamer"
   ## Master bedroom
   ## Slaapkamer T
+  script.slaaptijd:
+    name: "Slaaptijd"
+    expose: true
+    room: "Slaapkamer T"
   light.ledstrip_bed_mini:
     name: "Ledstrip bed mini"
     expose: true

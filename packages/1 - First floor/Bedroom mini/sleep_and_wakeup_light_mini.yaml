@@ -1,4 +1,20 @@
 wakeup_light_mini_package:
+  script:
+    slaaptijd:
+      alias: Slaaptijd
+      sequence:
+        - action: media_player.volume_set
+          target:
+            entity_id: media_player.slaapkamer_t
+          data:
+            volume_level: 0.4
+        - action: media_player.play_media
+          target:
+            entity_id: media_player.slaapkamer_t
+          data:
+            media_content_type: audio/mp3
+            media_content_id: "https://www.gstatic.com/voice_delight/sounds/long/country_night.mp3"
+
   automation:
     - id: wakeup_light_mini
       alias: "Wakeup light mini"
@@ -49,15 +65,16 @@ wakeup_light_mini_package:
 
     - id: turn_off_lights_t_when_starting_google_home_sleeping_sounds
       alias: "Lampen slaapkamer T uit als 'zomerse nachtgeluiden' beginnen"
-      mode: queued
+      mode: single
       triggers:
-        - alias: Slaapgeluiden starten op speaker
-          trigger: state
-          entity_id: media_player.slaapkamer_t
-          attribute: app_id
-          to: "9731D581"
+        - alias: Google Relaxing Sounds of de zomeravondgeluiden spelen
+          trigger: template
+          value_template: >-
+            {{ is_state('media_player.slaapkamer_t', 'playing')
+               and (is_state_attr('media_player.slaapkamer_t', 'app_id', '9731D581')
+                    or is_state_attr('media_player.slaapkamer_t', 'media_content_id',
+                                     'https://www.gstatic.com/voice_delight/sounds/long/country_night.mp3')) }}
           for: "00:00:02"
-      conditions:
       actions:
         - alias: Zet speaker volume op gemiddeld
           action: media_player.volume_set
