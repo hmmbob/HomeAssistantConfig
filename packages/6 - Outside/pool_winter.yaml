@@ -283,18 +283,52 @@ pool_winter_package:
 
     - id: zwembad_winterregeling_waarschuwing
       alias: Zwembad winterregeling waarschuwing
+      description: "Meld zware vorst direct en een ontbrekende retourmeting alleen bij aanhoudende vorst en uitval."
+      mode: restart
       triggers:
         - trigger: template
+          id: severe
           value_template: >-
-            {{ is_state('input_boolean.zwembad_winterregeling', 'on')
-               and is_state('switch.pool_controller_pomp_automatisch_schema', 'off')
-               and ((state_attr('sensor.zwembad_buitenvorst', 'advies') or {}).get('severe', false)
-                    or not has_value('sensor.pool_controller_watertemperatuur')) }}
+            {% from 'pool_winter.jinja' import winter_warning %}
+            {{ winter_warning() == 'severe' }}
+        - trigger: template
+          id: missing
+          value_template: >-
+            {% from 'pool_winter.jinja' import winter_warning %}
+            {{ winter_warning() == 'missing' }}
+          for: "00:10:00"
+        - trigger: template
+          id: clear
+          value_template: >-
+            {% from 'pool_winter.jinja' import winter_warning %}
+            {{ winter_warning() == 'clear' }}
       actions:
-        - action: persistent_notification.create
-          data:
-            notification_id: zwembad_winterregeling_controle
-            title: Zwembad bij vorst controleren
-            message: >-
-              HA ziet zware buitenvorst of mist de retourtemperatuur. Controleer de
-              doorstroming bij de zwembaduitlaat. De ondergrondse leidingen hebben geen eigen voeler.
+        - choose:
+            - conditions:
+                - condition: trigger
+                  id: severe
+              sequence:
+                - action: persistent_notification.create
+                  data:
+                    notification_id: zwembad_winterregeling_controle
+                    title: Zwembad bij vorst controleren
+                    message: >-
+                      Er is zware of langdurige vorst gemeten of voorspeld.
+                      Controleer de doorstroming bij de zwembaduitlaat.
+                      De ondergrondse leidingen hebben geen eigen voeler.
+            - conditions:
+                - condition: trigger
+                  id: missing
+              sequence:
+                - action: persistent_notification.create
+                  data:
+                    notification_id: zwembad_winterregeling_controle
+                    title: Zwembadretour niet meetbaar bij vorst
+                    message: >-
+                      De retourtemperatuur ontbreekt al minstens 10 minuten.
+                      Buiten is het {{ (state_attr('sensor.zwembad_buitenvorst', 'metingen') or {}).get('coldest') }} °C.
+                      Controleer de zwembadcontroller en de doorstroming bij de uitlaat.
+          default:
+            - action: persistent_notification.dismiss
+              data:
+                notification_id: zwembad_winterregeling_controle

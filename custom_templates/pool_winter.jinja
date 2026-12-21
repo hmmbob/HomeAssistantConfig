@@ -131,3 +131,29 @@
     {%- do returns(fallback) -%}
   {%- endif -%}
 {%- endmacro -%}
+
+{# Only real, fresh readings can establish local frost. The pump planner's
+   fallback of -4 when both probes are offline is not a measurement. #}
+{%- macro winter_warning() -%}
+  {%- set weather = 'sensor.zwembad_buitenvorst' -%}
+  {%- set advice = state_attr(weather, 'advies') or {} -%}
+  {%- set observed = state_attr(weather, 'metingen') or {} -%}
+  {%- set stamp = as_timestamp(now()) -%}
+  {%- set frost = observed.get('coldest') is number and observed.coldest < -1
+                  and observed.get('cold_expires', 0) > stamp -%}
+  {# A disconnected controller also loses its summer switch. Only an
+     explicitly enabled summer schedule overrides winter monitoring. #}
+  {%- if not is_state('input_boolean.zwembad_winterregeling', 'on')
+         or is_state('switch.pool_controller_pomp_automatisch_schema', 'on')
+         or not has_value(weather) or advice.get('packet_expires', 0) <= stamp -%}
+    clear
+  {%- elif advice.get('severe', false) and advice.get('expires', 0) > stamp
+         and (frost or (state_attr(weather, 'verwachting') or [])[:12]
+              | selectattr(1, 'le', -7) | list | count > 0) -%}
+    severe
+  {%- elif frost and not has_value('sensor.pool_controller_watertemperatuur') -%}
+    missing
+  {%- else -%}
+    clear
+  {%- endif -%}
+{%- endmacro -%}
