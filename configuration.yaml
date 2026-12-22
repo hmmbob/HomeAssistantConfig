@@ -149,6 +149,7 @@ recorder:
       - sensor.crowdsec_scrape_duration
       - sensor.droger_completion_time
       - sensor.dsmr_consumption_gas_currently_delivered
+      - sensor.serverbewaking
       - sensor.smartevse_6360_evenergycharged
       - sensor.smartevse_6360_wifirssi
       - sensor.todays_total_production_preserved

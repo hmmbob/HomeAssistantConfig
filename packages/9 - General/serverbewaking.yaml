@@ -1,0 +1,198 @@
+serverbewaking:
+  command_line:
+    - sensor:
+        name: Serverbewaking
+        unique_id: serverbewaking_status_v1
+        icon: mdi:shield-check-outline
+        command: "cat /config/.tmp/serverbewaking.json"
+        scan_interval: 30
+        command_timeout: 5
+        value_template: "{{ value_json.level }}"
+        json_attributes:
+          - ts
+          - up
+          - hosts
+          - critical
+          - warnings
+          - key
+          - summary
+          - contact
+
+  template:
+    - triggers:
+        - trigger: event
+          event_type: serverbewaking_register
+      sensor:
+        - name: Serverbewaking register
+          unique_id: serverbewaking_register_v1
+          icon: mdi:message-check-outline
+          state: "{{ trigger.event.data.revision }}"
+          attributes:
+            meldingen: "{{ trigger.event.data.meldingen }}"
+
+  automation:
+    - id: serverbewaking_meldingen_v1
+      alias: Serverbewaking meldingen
+      description: Eén actiegerichte melding per incident. Storingen pas na 15 minuten. Geen herhaal- of herstelpush.
+      mode: queued
+      max: 10
+      triggers:
+        - trigger: state
+          entity_id: sensor.serverbewaking
+          attribute: key
+          id: wijziging
+        - trigger: time_pattern
+          seconds: "45"
+          id: controle
+        - trigger: event
+          event_type: mobile_app_notification_action
+          id: mobiel
+      conditions:
+        - condition: template
+          value_template: >-
+            {{ trigger is not defined or trigger.id | default('') != 'mobiel' or
+               (trigger.event.data.get('action','').startswith('SB_GEZIEN_') and
+                ('mobile_app', trigger.event.data.get('device_id','')) in
+                (device_attr('device_tracker.sm_a556b','identifiers') or [])) }}
+      actions:
+        - variables:
+            tijd: "{{ as_timestamp(now()) | int }}"
+            ts: "{{ state_attr('sensor.serverbewaking','ts') | int(0) }}"
+            stil: "{{ tijd - ts >= 900 }}"
+            oud: "{{ state_attr('sensor.serverbewaking_register','meldingen') or [] }}"
+            knop: >-
+              {{ trigger.event.data.get('action','') if trigger is defined and trigger.id | default('') == 'mobiel' else '' }}
+            overzicht: "{{ state_attr('sensor.serverbewaking','summary') or {} }}"
+            hosts: "{{ state_attr('sensor.serverbewaking','hosts') or {} }}"
+            acties: >-
+              {% if stil %}
+                {{ [dict(ref='centraal/stil', host='centraal', spoed=true, tekst='Bewaking - geen actuele gegevens',
+                  titel='Serverbewaking ligt stil',
+                  bericht='Al minstens 15 minuten ontbreken actuele gegevens. Controleer op Debian of de meettaak en de MQTT-broker draaien en of Home Assistant de status kan lezen.')] }}
+              {% else %}
+                {{ overzicht.get('acties', []) }}
+              {% endif %}
+        - condition: template
+          value_template: >-
+            {{ (ts > 0 and (stil or 'acties' in overzicht)) or
+               (ts == 0 and states.sensor.serverbewaking is defined and
+                tijd - as_timestamp(states.sensor.serverbewaking.last_changed, tijd) >= 900) }}
+        - variables:
+            plan: >-
+              {% set ns = namespace(out=[]) %}
+              {% set refs = acties | map(attribute='ref') | list %}
+              {% for m in oud %}
+                {% set bevestig = knop == 'SB_GEZIEN_' ~ m.token %}
+                {% set ref = m.get('ref','') %}
+                {% set host = m.get('host','') %}
+                {% set wacht = host and host != 'centraal' and
+                   (stil or (not hosts.get(host,{}).get('ok',false) and not ref.endswith('/offline'))) %}
+                {% if ref in refs or wacht or (m.soort == 'test' and tijd - m.sent < 900) %}
+                  {% set gezien = m.gezien or (tijd if bevestig else 0) %}
+                  {% set ns.out = ns.out + [dict(m, gezien=gezien, taak=('gezien' if bevestig and not m.gezien else ''))] %}
+                {% else %}
+                  {% set ns.out = ns.out + [dict(m, taak='sluit')] %}
+                {% endif %}
+              {% endfor %}
+              {% set bekend = oud | map(attribute='ref',default='') | list %}
+              {% for a in acties if a.ref not in bekend %}
+                {% set token = ((a.ref ~ tijd ~ now().isoformat()) | sha256)[:24] %}
+                {% set ns.out = ns.out + [dict(a,token=token,soort=('kritiek' if a.spoed else 'waarschuwing'),sent=tijd,gezien=0,taak='nieuw')] %}
+              {% endfor %}
+              {{ ns.out }}
+        - variables:
+            gewijzigde: "{{ plan | rejectattr('taak','eq','') | list }}"
+            bewaar: >-
+              {% set ns = namespace(out=[]) %}
+              {% for m in plan if m.taak != 'sluit' %}
+                {% set ns.out = ns.out + [dict(m, taak='')] %}
+              {% endfor %}
+              {{ ns.out }}
+        - if:
+            - condition: template
+              value_template: "{{ gewijzigde | count > 0 }}"
+          then:
+            - repeat:
+                for_each: "{{ gewijzigde }}"
+                sequence:
+                  - variables:
+                      nr: "{{ repeat.item.token }}"
+                      tag: "serverbewaking-{{ repeat.item.token }}"
+                      tekst: "{{ repeat.item.get('bericht', repeat.item.tekst) }}"
+                      taak: "{{ repeat.item.taak }}"
+                      zwaar: "{{ repeat.item.soort == 'kritiek' }}"
+                  - choose:
+                      - conditions: "{{ taak == 'nieuw' }}"
+                        sequence:
+                          - action: persistent_notification.create
+                            data:
+                              notification_id: "{{ tag }}"
+                              title: "{{ repeat.item.titel }}"
+                              message: "{{ tekst }} · [Serverbewaking openen](/lovelace-admin/serverbewaking)"
+                          - action: notify.mobile_app_sm_a556b
+                            data:
+                              title: "{{ repeat.item.titel }}"
+                              message: "{{ tekst }}"
+                              data:
+                                channel: Serverbewaking
+                                tag: "{{ tag }}"
+                                clickAction: /lovelace-admin/serverbewaking
+                                priority: "{{ 'high' if zwaar else 'normal' }}"
+                                actions:
+                                  - action: "SB_GEZIEN_{{ nr }}"
+                                    title: Gezien
+                                  - action: URI
+                                    title: Open dashboard
+                                    uri: /lovelace-admin/serverbewaking
+                      - conditions: "{{ taak in ['sluit','gezien'] }}"
+                        sequence:
+                          - action: persistent_notification.dismiss
+                            data:
+                              notification_id: "{{ tag }}"
+        - if:
+            - condition: template
+              value_template: "{{ bewaar != oud }}"
+          then:
+            - event: serverbewaking_register
+              event_data:
+                revision: "{{ now().isoformat() }}"
+                meldingen: "{{ bewaar }}"
+            - wait_template: "{{ state_attr('sensor.serverbewaking_register','meldingen') == bewaar }}"
+              timeout: "00:00:04"
+              continue_on_timeout: false
+
+    - id: serverbewaking_dagrapport_v1
+      alias: Serverbewaking dagoverzicht
+      description: Eén lokaal overzicht per ochtend. Geen push bij normale blokkades.
+      mode: single
+      triggers:
+        - trigger: time
+          at: "09:00:00"
+      actions:
+        - variables:
+            rapport: "{{ state_attr('sensor.serverbewaking','summary') or {} }}"
+        - action: persistent_notification.create
+          data:
+            notification_id: serverbewaking_dagoverzicht
+            title: "Serverbewaking · {{ now().strftime('%d-%m') }}"
+            message: >-
+              {% if as_timestamp(now()) - (state_attr('sensor.serverbewaking','ts') | int(0)) > 300 %}
+                De laatste meting is verouderd.
+              {% else %}
+                {{ state_attr('sensor.serverbewaking','up') }} van 7 servers melden zich.
+                {{ rapport.get('blocked', 0) }} geblokkeerde verzoeken sinds {{ rapport.get('since',0) | timestamp_custom('%d-%m %H:%M',true) }}.
+                Mislukte SSH-aanmeldingen in de afgelopen 24 uur · {{ rapport.get('ssh',0) }}.
+              {% endif %}
+              {% if as_timestamp(now()) - (state_attr('sensor.serverbewaking','ts') | int(0)) <= 300 %}
+                {% set a = rapport.get('auth24',{}) %}
+                **Aanmeldingen in de beschikbare logs van de afgelopen 24 uur**
+
+                - Home Assistant · ongeldige authenticaties · {{ a.get('ha') if a.get('ha') is number else 'onbekend' }}
+
+                - Vaultwarden · aanmeldfouten · {{ a.get('vault') if a.get('vault') is number else 'onbekend' }}
+
+                - Stamturver · fouten bij terugkeer van Google · {{ a.get('oauth') if a.get('oauth') is number else 'onbekend' }}
+
+                Een verlopen sessie of afgebroken aanmelding kan meetellen.
+              {% endif %}
+              [Bekijk de controles](/lovelace-admin/serverbewaking)
