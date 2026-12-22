@@ -118,6 +118,8 @@ recorder:
       - sensor.smartevse_6360_mains*
       - sensor.sun_*
       - sensor.zonneplan_for*
+      # Bouncer attributes change on every CrowdSec poll.
+      - binary_sensor.crowdsec_bouncer_*
       # Kiosk diagnostics: keep live values, omit history and statistics.
       - sensor.kiosk_*_ambient_light
       - sensor.kiosk_*_android_*
@@ -139,6 +141,12 @@ recorder:
       - sensor.awtrix_6caff8_current_app
       - sensor.awtrix_6caff8_free_ram
       - binary_sensor.weer_thuis_neerslag_verwacht
+      - sensor.crowdsec_active_bouncers
+      - sensor.crowdsec_bouncer_queries_per_minute
+      - sensor.crowdsec_last_update
+      - sensor.crowdsec_lines_per_minute
+      - sensor.crowdsec_lines_processed
+      - sensor.crowdsec_scrape_duration
       - sensor.droger_completion_time
       - sensor.dsmr_consumption_gas_currently_delivered
       - sensor.smartevse_6360_evenergycharged
