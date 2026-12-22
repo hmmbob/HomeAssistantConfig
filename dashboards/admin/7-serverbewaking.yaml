@@ -1,0 +1,455 @@
+title: Serverbewaking
+path: serverbewaking
+icon: mdi:shield-check-outline
+type: sections
+max_columns: 2
+header:
+  layout: responsive
+  badges_position: bottom
+  card:
+    type: markdown
+    text_only: true
+    content: |-
+      {% set s = 'sensor.serverbewaking' %}
+      {% set t = state_attr(s,'ts') | int(0) %}
+      {% set h = state_attr(s,'hosts') or {} %}
+      {% set nu = as_timestamp(now()) %}
+      {% set actueel = has_value(s) and 0 <= nu-t <= 300 and h %}
+      {% set up = h.values() | selectattr('ts','defined') | selectattr('ts','ge',nu-300) | list | count if actueel else 0 %}
+      {% set taken = (state_attr(s,'summary') or {}).get('acties',[]) %}
+      {% set kritiek = state_attr(s,'critical') or [] %}
+      {% set overig = state_attr(s,'warnings') or [] %}
+      {% set register = state_attr('sensor.serverbewaking_register','meldingen') or [] %}
+      {% macro gezien(ref,tekst) -%}
+      {% for m in register if m.get('gezien') and ((ref and m.get('ref') == ref) or m.get('tekst') == tekst) %} · Gezien om {{ m.gezien | timestamp_custom('%H:%M',true) }}{% endfor %}
+      {%- endmacro %}
+      {% if not actueel %}
+      # Geen actuele servergegevens
+      <ha-alert alert-type="error">Controleer de meettaak op Debian en de verbinding met Home Assistant. De laatste meting was {{ t | timestamp_custom('%d-%m om %H:%M',true) if t else 'niet beschikbaar' }}.</ha-alert>
+      {% else %}
+      # {{ 'Actie nodig' if taken else ('Controleer de meldingen' if kritiek or overig or up != 7 or states(s) != 'In orde' else 'Geen actie nodig') }}
+      **{{ up }} van 7** servers melden zich · Gecontroleerd om **{{ t | timestamp_custom('%H:%M:%S',true) }}**
+
+      {% for a in taken | sort(attribute='spoed',reverse=true) %}
+      <ha-alert alert-type="{{ 'error' if a.spoed else 'warning' }}"><b>{{ a.titel | e }}</b>{{ gezien(a.ref,a.tekst) }}<br>{{ a.bericht | e }}</ha-alert>
+      {% endfor %}
+      {% set getoond = taken | map(attribute='tekst') | list %}
+      {% for x in kritiek + overig if x not in getoond %}
+      <ha-alert alert-type="{{ 'error' if x in kritiek else 'warning' }}">{{ x | e }}{{ gezien('',x) }}</ha-alert>
+      {% endfor %}
+      {% endif %}
+      {% for m in register if m.get('soort') == 'test' %}
+      **Testmelding** · {{ 'Gezien om ' ~ (m.gezien | timestamp_custom('%H:%M',true)) if m.get('gezien') else 'Wacht op bevestiging op je telefoon' }}
+      {% endfor %}
+      {% if not is_state('automation.serverbewaking_meldingen','on') %}
+      <ha-alert alert-type="warning">Pushmeldingen zijn gepauzeerd of uitgeschakeld.</ha-alert>
+      {% endif %}
+sections:
+  - type: grid
+    cards:
+      - type: heading
+        heading: Servergebruik
+        heading_style: title
+        icon: mdi:server-network
+      # Eén momentopname van alle hosts. Er wordt geen historie opgehaald.
+      - type: custom:plotly-graph
+        grid_options: {columns: full, rows: 6}
+        raw_plotly_config: true
+        refresh_interval: 30
+        extended_touch_support: false
+        fn: |-
+          $fn ({ hass, vars }) => {
+            const sensor = hass.states['sensor.serverbewaking']
+            const a = sensor?.attributes ?? {}
+            const now = Date.now() / 1000
+            const live = sensor && !['unavailable','unknown'].includes(sensor.state)
+                         && now >= a.ts && now - a.ts <= 300
+            const hosts = {server1:'Proxmox', debian:'Debian', stamturver:'Stamturver',
+                           jellyfin:'Jellyfin', omada:'Omada', adguard1:'AdGuard 1', adguard2:'AdGuard 2'}
+            vars.labels = []
+            vars.disk = []
+            vars.ram = []
+            vars.times = []
+            for (const [id, label] of Object.entries(hosts)) {
+              const h = a.hosts?.[id] ?? {}
+              const fresh = live && now - h.ts <= 300
+              const val = k => fresh && Number.isFinite(h[k]) ? h[k] : null
+              vars.labels.push(label + (!fresh ? ' —' : h.disk >= 85 || h.ram >= 95 ? ' !' : ''))
+              vars.disk.push(val('disk'))
+              vars.ram.push(val('ram'))
+              vars.times.push(fresh ? new Date(h.ts*1000).toLocaleTimeString('nl-NL',{timeZone:hass.config.time_zone}) : '')
+            }
+          }
+        entities:
+          - entity: ""
+            name: Schijf
+            type: bar
+            orientation: h
+            x: $ex vars.disk
+            "y": $ex vars.labels
+            customdata: $ex vars.times
+            texttemplate: "%{x}%"
+            textposition: outside
+            cliponaxis: false
+            marker:
+              color: "#288BC9"
+            hovertemplate: "%{y} · %{customdata}<br>Schijf %{x}%<extra></extra>"
+          - entity: ""
+            name: RAM
+            type: bar
+            orientation: h
+            x: $ex vars.ram
+            "y": $ex vars.labels
+            customdata: $ex vars.times
+            texttemplate: "%{x}%"
+            textposition: outside
+            cliponaxis: false
+            marker:
+              color: "#14AA91"
+            hovertemplate: "%{y} · %{customdata}<br>RAM %{x}%<extra></extra>"
+        layout:
+          height: 360
+          margin: {l: 90, r: 44, t: 4, b: 24}
+          barmode: group
+          bargap: 0.26
+          bargroupgap: 0.12
+          showlegend: true
+          legend: {orientation: h, x: 0.5, xanchor: center, "y": 1.02, yanchor: bottom}
+          xaxis:
+            type: linear
+            range: [0, 100]
+            fixedrange: true
+            tickvals: [0, 50, 100]
+            ticksuffix: "%"
+            zeroline: false
+          yaxis:
+            type: category
+            autorange: reversed
+            fixedrange: true
+            showgrid: false
+            tickfont: {size: 12}
+          hovermode: closest
+          dragmode: false
+        config:
+          displayModeBar: false
+          scrollZoom: false
+      - type: markdown
+        text_only: true
+        grid_options: {columns: full, rows: auto}
+        content: |-
+          {% set sensor = 'sensor.serverbewaking' -%}
+          {% set nu = as_timestamp(now()) -%}
+          {% set ts = state_attr(sensor,'ts') | int(0) -%}
+          {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
+          {% if h %}
+          {% for k,r in h.items() %}
+          {% if nu - r.get('ts',0) > 300 %}
+          **{{ r.name }}** · Geen recente meting{{ ' sinds ' ~ (r.ts | timestamp_custom('%d-%m %H:%M',true)) if r.get('ts') else '' }}.
+          {% elif r.get('disk') is not number or r.get('ram') is not number %}
+          **{{ r.name }}** · Meting onvolledig.
+          {% elif r.disk >= 85 or r.ram >= 95 %}
+          **{{ r.name }}** · {{ 'Schijf ' ~ r.disk ~ '% vol' if r.disk >= 85 else '' }}{{ ' · ' if r.disk >= 85 and r.ram >= 95 else '' }}{{ 'RAM ' ~ r.ram ~ '% in gebruik' if r.ram >= 95 else '' }}
+          {% endif %}
+          {% if r.get('other',0) %}
+          **{{ r.name }}** · De nieuwsdienst voor het aanmeldscherm kon niet starten.
+          {% endif %}
+          {% endfor %}
+          <details>
+          <summary>Meetwaarden en grenzen</summary>
+
+          | Server | Schijf | RAM | Meting |
+          |:--|--:|--:|--:|
+          {% for k,r in h.items() -%}
+          {% set ok = nu - r.get('ts',0) <= 300 -%}
+          | {{ r.name }} | {{ r.disk ~ '%' if ok and r.get('disk') is number else '–' }} | {{ r.ram ~ '%' if ok and r.get('ram') is number else '–' }} | {{ r.ts | timestamp_custom('%H:%M',true) if ok else 'Oud' }} |
+          {% endfor %}
+
+          Een uitroepteken markeert schijfgebruik vanaf 85% of RAM vanaf 95%. Een streepje betekent dat de meting ontbreekt of te oud is.
+          </details>
+          {% else %}
+          Geen actuele meetwaarden.
+          {% endif %}
+      - type: heading
+        heading: Back-ups en certificaten
+        heading_style: title
+        icon: mdi:calendar-clock-outline
+      - type: markdown
+        grid_options: {columns: full, rows: auto}
+        content: |-
+          {% set sensor = 'sensor.serverbewaking' -%}
+          {% set nu = as_timestamp(now()) -%}
+          {% set ts = state_attr(sensor,'ts') | int(0) -%}
+          {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
+          {% set p = h.get('server1',{}) %}
+          {% if nu - p.get('ts',0) > 300 %}
+          **Proxmox** · Geen actuele back-upgegevens.
+          {% else %}
+          {% set ns = namespace(ok=0,rijen=[],grens=none) %}
+          {% for k,naam in [('stamturver','Stamturver'),('debian','Debian'),('jellyfin','Jellyfin'),('omada','Omada'),('adguard1','AdGuard 1'),('adguard2','AdGuard 2')] %}
+          {% set b = h.get(k,{}).get('backup') | int(0) %}
+          {% set grens = b + (36 if k == 'stamturver' else 192)*3600 %}
+          {% set goed = b > 0 and nu <= grens %}
+          {% set ns.ok = ns.ok + (1 if goed else 0) %}
+          {% if goed and (ns.grens == none or grens < ns.grens) %}
+          {% set ns.grens = grens %}
+          {% endif %}
+          {% set ns.rijen = ns.rijen + [[grens,naam,b,goed]] %}
+          {% endfor %}
+          <ha-icon icon="mdi:backup-restore"></ha-icon> **Proxmox** · {{ ns.ok }} van 6 back-ups op tijd
+
+          {% for grens,naam,b,goed in ns.rijen if not goed %}
+          <ha-alert alert-type="warning">{{ naam }} · {{ 'Back-up te oud' if b else 'Geen back-up bekend' }}</ha-alert>
+          {% endfor %}
+          <details>
+          <summary>{{ 'Volgende grens · ' ~ (ns.rijen | sort(attribute=0) | first)[1] ~ ' op ' ~ (ns.grens | timestamp_custom('%d-%m om %H:%M',true)) if ns.ok == 6 else 'Laatste geslaagde back-ups' }}</summary>
+
+          | Server | Geslaagd | Grens |
+          |:--|--:|--:|
+          {% for grens,naam,b,goed in ns.rijen | sort(attribute=0) -%}
+          | {{ naam }} | {{ b | timestamp_custom('%d-%m %H:%M',true) if b else '–' }} | {{ '36 uur' if naam=='Stamturver' else '8 dagen' }} |
+          {% endfor %}
+
+          </details>
+          {% endif %}
+      - type: markdown
+        grid_options: {columns: full, rows: auto}
+        ha_cert_key: !secret serverbewaking_ha_cert_key
+        content: |-
+          {% set sensor = 'sensor.serverbewaking' -%}
+          {% set nu = as_timestamp(now()) -%}
+          {% set ts = state_attr(sensor,'ts') | int(0) -%}
+          {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
+          {% set ns = namespace(ok=0,rijen=[]) %}
+          {% for k,id,naam in [('debian',config.ha_cert_key,'Home Assistant'),('debian','kluis','Vaultwarden'),('debian','website','Website'),('stamturver','stamturver','Stamturver'),('debian','koppeling','CrowdSec-koppeling')] %}
+          {% set r = h.get(k,{}) %}
+          {% set d = (r.get('certs') or {}).get(id) if nu-r.get('ts',0) <= 300 else none %}
+          {% set ns.rijen = ns.rijen + [[d if d is number else -2,naam]] %}
+          {% set ns.ok = ns.ok + (1 if d is number and d >= 30 else 0) %}
+          {% endfor %}
+          {% set lijst = ns.rijen | sort(attribute=0) %}
+          {% set gemeten = lijst | rejectattr(0,'eq',-2) | list | count %}
+          {% if gemeten > 0 %}
+          <ha-icon icon="mdi:certificate-outline"></ha-icon> **TLS** · {{ ns.ok }} van {{ gemeten }} nog minstens 30 dagen geldig
+
+          {% for d,naam in lijst if d < 30 %}
+          <ha-alert alert-type="{{ 'error' if d == -1 else 'warning' }}">{{ naam }} · {{ 'Geen meting' if d == -2 else ('Ongeldig of onbereikbaar' if d < 0 else 'Nog ' ~ d ~ ' dagen geldig') }}</ha-alert>
+          {% endfor %}
+          <details>
+          <summary>{{ 'Kortste looptijd · ' ~ lijst[0][0] ~ ' dagen' if ns.ok == 5 else 'Geldigheid per dienst' }}</summary>
+
+          | Dienst | Resterend |
+          |:--|--:|
+          {% for d,naam in lijst -%}
+          | {{ naam }} | {{ d ~ ' dagen' if d >= 0 else '–' }} |
+          {% endfor %}
+
+          </details>
+          {% else %}
+          **TLS** · Geen actuele meting.
+          {% endif %}
+  - type: grid
+    cards:
+      - type: heading
+        heading: Beveiliging
+        heading_style: title
+        icon: mdi:shield-check-outline
+      - type: markdown
+        grid_options: {columns: full, rows: auto}
+        content: |-
+          {% set sensor = 'sensor.serverbewaking' -%}
+          {% set nu = as_timestamp(now()) -%}
+          {% set ts = state_attr(sensor,'ts') | int(0) -%}
+          {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
+          {% set c = state_attr(sensor,'contact') or {} -%}
+          {% set d = h.get('debian',{}) -%}
+          {% set s = h.get('stamturver',{}) -%}
+          {% if nu-d.get('ts',0) > 300 %}{% set d = {} %}{% set c = {} %}{% endif -%}
+          {% if nu-s.get('ts',0) > 300 %}{% set s = {} %}{% endif -%}
+          {% set da = d.get('appsec') or {} -%}
+          {% set sa = s.get('appsec') or {} -%}
+          {% macro tijd(t,fmt='%H:%M:%S',max=none) -%}
+          {{ t | timestamp_custom(fmt,true) if t else '–' }}{{ ' !' if t and max and ts-t > max else '' }}
+          {%- endmacro -%}
+          {% macro filterstatus(r,gebied) -%}
+          {{ '–' if not r else (gebied if r.get('filter') else 'Controleer') }}
+          {%- endmacro -%}
+          {% macro flow(r) -%}
+          {% set f = r.get('csflow') or {} -%}
+          {{ '–' if not f else ('Actief' if f.get('ok') else 'Controleer') }}
+          {%- endmacro -%}
+          {% macro modus(a) -%}
+          {% if not a %}–{% elif not a.get('isolated') or not a.get('enforce') %}Afwijking{% elif not a.get('healthy') or ts-a.get('probe',0) > 480 %}Storing{% else %}Blokkeert{% endif %}
+          {%- endmacro -%}
+          {% if d or s %}
+          | Controle | Debian | Stamturver |
+          |:--|--:|--:|
+          | Landenfilter | {{ filterstatus(d,'Europa') }} | {{ filterstatus(s,'Alleen NL') }} |
+          | Routes | {{ d.routes ~ '/6' if d.get('routes') is number else '–' }} | {{ s.routes ~ '/2' if s.get('routes') is number else '–' }} |
+          | CrowdSec-logs | {{ flow(d) }} | {{ flow(s) }} |
+          | AppSec | {{ modus(da) }} | {{ modus(sa) }} |
+          | Test | {{ tijd(da.get('probe'),'%H:%M',480) }} | {{ tijd(sa.get('probe'),'%H:%M',480) }} |
+
+          {% for r in [d,s] %}
+          {% for item in r.get('down',[]) %}
+          **{{ r.name }}** · {{ item }} reageert niet goed.
+          {% endfor %}
+          {% endfor %}
+          <details>
+          <summary>CrowdSec, landenfilters en Vaultwarden</summary>
+
+          | Controle | Debian | Stamturver |
+          |:--|--:|--:|
+          | Besluiten | {{ tijd(c.get('pull_deb'),'%H:%M:%S',120) }} | {{ tijd(c.get('pull_stam'),'%H:%M:%S',120) }} |
+          | Agent | lokaal | {{ tijd(c.get('beat'),'%H:%M:%S',180) }} |
+          | Geo-IP | {{ tijd(d.get('geo'),'%d-%m %H:%M',172800) }} | {{ tijd(s.get('geo'),'%d-%m %H:%M',172800) }} |
+          | Logactiviteit | {{ tijd((d.get('csflow') or {}).get('last')) }} | {{ tijd((s.get('csflow') or {}).get('last')) }} |
+
+          Vaultwarden-beheer · **{{ 'onbekend' if d.get('vault') == none else ('afgeschermd' if d.vault else 'controleren') }}**
+
+          Een uitroepteken betekent dat de controle te oud is.
+          </details>
+
+          <details>
+          <summary>AppSec · verzoeken en regeltreffers</summary>
+
+          | Telling | Debian | Stamturver |
+          |:--|--:|--:|
+          | Sinds | {{ tijd(da.get('since'),'%d-%m %H:%M') }} | {{ tijd(sa.get('since'),'%d-%m %H:%M') }} |
+          | Verzoeken | {{ da.get('inspected','–') }} | {{ sa.get('inspected','–') }} |
+          | Blokkeert sinds | {{ tijd(da.get('active_since'),'%d-%m %H:%M') }} | {{ tijd(sa.get('active_since'),'%d-%m %H:%M') }} |
+          | Geweigerd | {{ da.get('blocked','–') }} | {{ sa.get('blocked','–') }} |
+          | Treffers | {{ da.get('matched','–') }} | {{ sa.get('matched','–') }} |
+          | Afgelopen 5 min | {{ da.get('five','–') }} | {{ sa.get('five','–') }} |
+
+          AppSec weigert verzoeken die de generieke regels of virtuele patches raken. OWASP CRS telt alleen mee bij de treffers. Eén verzoek kan meerdere regels raken. De cijfers beslaan maximaal 14 dagen, zonder de automatische tests.
+          </details>
+          {% else %}
+          Geen actuele beveiligingsgegevens.
+          {% endif %}
+      - type: heading
+        heading: Toegang in de afgelopen 24 uur
+        heading_style: title
+        icon: mdi:account-lock-outline
+      - type: markdown
+        grid_options: {columns: full, rows: auto}
+        content: |-
+          {% set sensor = 'sensor.serverbewaking' -%}
+          {% set nu = as_timestamp(now()) -%}
+          {% set ts = state_attr(sensor,'ts') | int(0) -%}
+          {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
+          {% set s = (state_attr(sensor,'summary') or {}) if h else {} %}
+          {% set a = s.get('auth24') or {} %}
+          {% macro getal(v) %}{{ v if v is number else '–' }}{% endmacro %}
+          {% if h %}
+          | Mislukte aanmeldingen | Aantal |
+          |:--|--:|
+          | SSH | {{ getal(s.get('ssh')) }} |
+          | Home Assistant | {{ getal(a.get('ha')) }} |
+          | Vaultwarden | {{ getal(a.get('vault')) }} |
+          | Stamturver · Google OAuth | {{ getal(a.get('oauth')) }} |
+
+          {% for r in h.values() if r.get('fail') and nu-r.get('ts',0) <= 300 %}
+          - {{ r.name }} · {{ r.fail }} mislukte SSH-aanmeldingen
+          {% endfor %}
+
+          {% if h.values() | selectattr('ts','ge',nu-300) | list | count < 7 or h.values() | selectattr('fail','none') | list | count %}
+          *De SSH-telling is onvolledig.*
+          {% endif %}
+          {% for r in h.values() if r.get('ssh') and nu-r.ssh <= 86400 %}
+          **{{ r.name }}** · Geslaagde SSH-login van een onbekend adres op {{ r.ssh | timestamp_custom('%d-%m om %H:%M',true) }}.
+          {% endfor %}
+
+          <details>
+          <summary>Blokkades en eerdere SSH-toegang</summary>
+
+          CrowdSec blokkeerde **{{ getal(s.get('blocked')) }}** verzoeken sinds {{ s.since | timestamp_custom('%d-%m om %H:%M',true) if s.get('since') else 'onbekend' }}.
+
+          **Laatste geslaagde SSH-login van een onbekend adres**
+          {% for r in h.values() if r.get('ssh') %}
+          - {{ r.name }} · {{ r.ssh | timestamp_custom('%d-%m %H:%M',true) }}
+          {% else %}
+          Geen geregistreerd in de beschikbare gegevens.
+          {% endfor %}
+
+          De aantallen komen uit de beschikbare logs. Een streepje betekent dat de telling ontbreekt.
+          </details>
+          {% else %}
+          Geen actuele aanmeldgegevens.
+          {% endif %}
+      - type: heading
+        heading: Meldingen
+        heading_style: title
+        icon: mdi:bell-outline
+      - type: entities
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: automation.serverbewaking_meldingen
+            name: Push bij actie
+            icon: mdi:cellphone-message
+          - entity: automation.serverbewaking_dagoverzicht
+            name: Dagoverzicht om 09.00 uur
+            icon: mdi:calendar-today
+      - type: button
+        name: Onderhoud · 10 minuten stil
+        icon: mdi:bell-sleep-outline
+        icon_height: 30px
+        visibility:
+          - condition: state
+            entity: automation.serverbewaking_meldingen
+            state: "on"
+        tap_action:
+          action: perform-action
+          perform_action: automation.snooze
+          target:
+            entity_id: automation.serverbewaking_meldingen
+          data:
+            duration: "00:10:00"
+          confirmation:
+            text: Ook SSH-meldingen worden 10 minuten gepauzeerd. De controles blijven draaien. Doorgaan?
+      - type: markdown
+        text_only: true
+        content: |-
+          <details>
+          <summary>Wanneer krijg ik een push?</summary>
+
+          Eén keer per incident. Bij een geslaagde SSH-login vanaf een onbekend adres direct, bij uitval van een beveiligingscomponent na 15 minuten.
+
+          **Gezien** bevestigt de melding. Het probleem blijft hier staan tot het is opgelost. Er volgen geen herhalingen of herstelmeldingen.
+
+          Het dagoverzicht staat in Home Assistant. Bij uitval van Debian of Home Assistant kunnen geen meldingen worden verstuurd.
+          </details>
+  - type: grid
+    column_span: 2
+    cards:
+      - type: heading
+        heading: CrowdSec
+        heading_style: title
+        icon: mdi:shield-search
+        grid_options: {columns: full, rows: auto}
+      - type: custom:expander-card
+        title: Lokale blokkades
+        expanded: false
+        grid_options: {columns: full, rows: auto}
+        cards:
+          - type: custom:crowdsec-bans-card
+            config_entry_id: "01MABVTQ1ZRT9GSFW3VYTA74GB"
+            title: Blokkades op Debian en Stamturver
+            status: active
+            page_size: 10
+            sort: seconds_left
+            sort_desc: true
+            hide_filters: false
+      - type: custom:expander-card
+        title: IP-adres opzoeken
+        expanded: false
+        grid_options: {columns: full, rows: auto}
+        cards:
+          - type: custom:crowdsec-ip-lookup-card
+            config_entry_id: "01MABVTQ1ZRT9GSFW3VYTA74GB"
+            title: Is dit adres geblokkeerd?
+            hide_ban: true
+          - type: markdown
+            text_only: true
+            content: |-
+              Deze controle kijkt ook in externe blokkeerlijsten en naar IP-bereiken. Het landenfilter werkt apart. Een adres dat CrowdSec doorlaat, kan daar alsnog geweigerd worden.
