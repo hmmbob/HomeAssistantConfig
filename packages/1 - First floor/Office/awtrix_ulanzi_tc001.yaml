@@ -17,303 +17,285 @@ awtrix_package:
           model: AWTRIX NG
 
   automation:
-    ##########################
-    ## System functions
-    ##########################
+    # NG bewaart de rotatie op de klok. Eenmalig via cmd/apps/order:
+    # {"order":["Time","outside_temp","current_production","Time","price","ev_battery","production_today"],
+    #  "disabled":["Date","Temperature","Humidity","Battery"]}
     - id: awtrix_turn_on_or_off
       alias: "Zet Awtrix aan of uit 🌛"
-      description: "Turn off the Awtrix screen at 20:30 and turn it back on at 08:00"
+      description: Herstel ook na een herstart of MQTT-herverbinding het tijdschema.
+      mode: restart
       triggers:
-        - alias: "Vastgestelde uitschakeltijd"
-          trigger: time
-          at: "20:30:00"
-          id: "turn_off"
-        - alias: "Vastgestelde inschakeltijd"
-          trigger: time
-          at: "08:00:00"
-          id: "turn_on"
-      condition: []
+        - trigger: time
+          at:
+            - "08:00:00"
+            - "20:30:00"
+        - trigger: mqtt
+          topic: awtrix_6caff8/availability
+          payload: online
+        - trigger: homeassistant
+          event: start
       actions:
-        - alias: Zet het scherm aan of uit
-          if:
-            - condition: trigger
-              id: turn_on
-          then:
-            - action: light.turn_on
-              target:
-                entity_id: light.awtrix_6caff8_matrix
-          else:
-            - action: light.turn_off
-              target:
-                entity_id: light.awtrix_6caff8_matrix
+        # Bij een nieuwe verbinding zijn de discovery-entiteiten soms nog niet beschikbaar.
+        - action: mqtt.publish
+          data:
+            topic: awtrix_6caff8/cmd/display
+            payload: >-
+              {{ dict(power=today_at('08:00') <= now() < today_at('20:30')) | to_json }}
+        - event: awtrix_sync_mode
 
     - id: awtrix_switch_between_clock_and_apps
       alias: "Schakel Awtrix tussen de klok en de apps"
-      description: "Set Awtrix to clock only by pressing the middle button or when I turn off my monitor"
-      mode: queued
+      description: De monitor bepaalt de modus. De knoppen blijven beschikbaar voor NG.
+      mode: restart
       triggers:
-        - alias: Middelste knop ingedrukt
-          trigger: state
-          entity_id: binary_sensor.awtrix_6caff8_button_select
-          to: "on"
-          id: "toggle"
-        - alias: Bureau monitor is ingeschakeld
-          trigger: power.crossed_threshold
+        - trigger: event
+          event_type: awtrix_sync_mode
+        - trigger: power.crossed_threshold
           target:
             entity_id: sensor.bureau_kantoor_power
-          id: turn_on
           options:
             threshold:
               type: above
               value:
                 number: 25
                 unit_of_measurement: W
-        - alias: Bureau monitor is uitgeschakeld
-          trigger: power.crossed_threshold
+        - trigger: power.crossed_threshold
           target:
             entity_id: sensor.bureau_kantoor_power
-          id: turn_off
           options:
             threshold:
               type: below
               value:
                 number: 25
                 unit_of_measurement: W
-            for: 00:05:00
-      condition: []
+            for: "00:05:00"
+        - trigger: state
+          entity_id: sensor.bureau_kantoor_power
+          from:
+            - unavailable
+            - unknown
+          not_to:
+            - unavailable
+            - unknown
       actions:
-        alias: Voer actie uit op basis van trigger
-        choose:
-          - alias: "Monitor ingeschakeld: Awtrix activeren"
-            conditions:
-              - alias: Monitor is ingeschakeld
-                condition: template
-                value_template: "{{ trigger.id == 'turn_on' }}"
-            sequence:
-              - alias: "Start transition and set time color to white again"
-                action: mqtt.publish
-                data:
-                  topic: awtrix_6caff8/cmd/settings
-                  payload: '{ "weekdayBar": {"show": true}, "timeMode": 1, "timeColor": "#FFFFFF", "autoBrightness": true, "autoTransition": true }'
-          - alias: "Monitor uitgeschakeld: Awtrix uitschakelen"
-            conditions:
-              - alias: Monitor is uitgeschakeld
-                condition: template
-                value_template: "{{ trigger.id == 'turn_off' }}"
-            sequence:
-              - alias: "Swith to time"
-                action: mqtt.publish
-                data:
-                  topic: awtrix_6caff8/cmd/apps/switch
-                  payload: '{"name":"Time"}'
-              - alias: "Lage helderheid en rode kleur instellen en vastzetten op tijd-app"
-                action: mqtt.publish
-                data:
-                  topic: awtrix_6caff8/cmd/settings
-                  payload: '{ "weekdayBar": {"show": false}, "timeMode": 0, "timeColor": "#FF0000", "brightness": 1, "autoBrightness": false, "autoTransition": false }'
-          - alias: "Knop ingedrukt: Dagmodus/nachtmodus wisselen"
-            conditions:
-              - alias: Knop is ingedrukt
-                condition: template
-                value_template: "{{ trigger.id == 'toggle' }}"
-            sequence:
-              - alias: Bepaal huidige modus en wissel if-then-else
-                if:
-                  - alias: "Transitie is aan, dus we zijn in dagmodus: schakel naar nachtmodus"
-                    condition: state
-                    entity_id: switch.awtrix_6caff8_transition
-                    state: "on"
-                then:
-                  - alias: "Swith to time"
-                    action: mqtt.publish
-                    data:
-                      topic: awtrix_6caff8/cmd/apps/switch
-                      payload: '{"name":"Time"}'
-                  - alias: "Lage helderheid en rode kleur instellen en vastzetten op tijd-app"
-                    action: mqtt.publish
-                    data:
-                      topic: awtrix_6caff8/cmd/settings
-                      payload: '{ "weekdayBar": {"show": false}, "timeMode": 0, "timeColor": "#FF0000", "brightness": 1, "autoBrightness": false, "autoTransition": false }'
-                else:
-                  - alias: "Start transition and set time color to white again"
-                    action: mqtt.publish
-                    data:
-                      topic: awtrix_6caff8/cmd/settings
-                      payload: '{ "weekdayBar": {"show": true}, "timeMode": 1, "timeColor": "#FFFFFF", "autoBrightness": true, "autoTransition": true }'
+        - if:
+            - condition: time
+              after: "08:00:00"
+              before: "20:30:00"
+            - condition: numeric_state
+              entity_id: sensor.bureau_kantoor_power
+              above: 25
+          then:
+            - action: mqtt.publish
+              data:
+                topic: awtrix_6caff8/cmd/settings
+                payload: >-
+                  {"weekdayBar":{"show":true},"timeMode":1,"timeColor":"#FFFFFF",
+                   "autoBrightness":true,"autoTransition":true}
+          else:
+            - action: mqtt.publish
+              data:
+                topic: awtrix_6caff8/cmd/settings
+                payload: >-
+                  {"weekdayBar":{"show":false},"timeMode":0,"timeColor":"#FF0000",
+                   "brightness":1,"autoBrightness":false,"autoTransition":false}
+            - action: mqtt.publish
+              data:
+                topic: awtrix_6caff8/cmd/apps/switch
+                payload: '{"name":"Time","fast":true}'
+        - event: awtrix_mode_applied
 
     - id: awtrix_start_custom_apps_on_reboot
       alias: "Start alle Awtrix apps na een reboot"
-      description: "Start custom apps on Awtrix reboot"
-      mode: single
+      description: Herstel de inhoud van de vaste rotatie en vernieuw ook ongewijzigde waarden.
+      mode: restart
       triggers:
-        - alias: Awtrix is via MQTT verbonden
-          trigger: mqtt
-          topic: awtrix_6caff8/availability
-          payload: online
-        - alias: Dagmodus is geactiveerd
-          trigger: switch.turned_on
-          target:
-            entity_id: switch.awtrix_6caff8_transition
-      condition: []
+        - trigger: event
+          event_type: awtrix_mode_applied
+        - trigger: time_pattern
+          minutes: "/10"
+          seconds: 15
+          id: periodic
       actions:
-        - alias: Start buitentemperatuur app
-          action: automation.trigger
-          target:
-            entity_id:
-              - automation.awtrix_send_outside_temperature_to_awtrix
-        - alias: Wacht kort
-          delay: 5
-        - alias: Start energieproductie app
-          action: automation.trigger
-          target:
-            entity_id:
-              - automation.awtrix_send_today_s_energy_production_to_awtrix
-        - alias: Wacht kort
-          delay: 5
-        - alias: Start EV batterijniveau app
-          action: automation.trigger
-          target:
-            entity_id:
-              - automation.awtrix_send_ev_battery_level
-        - alias: Wacht kort
-          delay: 5
-        - alias: Start zonne-energie app
-          action: automation.trigger
-          target:
-            entity_id:
-              - automation.awtrix_solar_energy_monitor
+        - event: awtrix_refresh_apps
+          event_data:
+            periodic: "{{ trigger.id | default('') == 'periodic' }}"
 
-      ##########################
-      ## Custom apps
-      ##########################
-    - id: awtrix_temperature
-      alias: "Stuur de buitentemperatuur naar Awtrix"
-      description: "Send outside temperature to Awtrix"
+    - id: awtrix_command_error
+      alias: "Awtrix geweigerde opdrachten"
+      description: Toon de laatste afwijzing in Home Assistant zonder de verzonden inhoud te loggen.
       mode: queued
       triggers:
-        - alias: Buitentemperatuur is gewijzigd
-          trigger: temperature.changed
-          target:
-            entity_id: sensor.weer_thuis_temperatuur
-          options:
-            threshold:
-              type: any
-      condition: []
+        - trigger: mqtt
+          topic: awtrix_6caff8/event/error
       actions:
-        - alias: Publiceer temperatuur naar Awtrix
-          action: mqtt.publish
+        - variables:
+            request: "{{ trigger.payload_json.get('request', '') }}"
+            error: "{{ trigger.payload_json.get('error', {}) }}"
+        # Een al weggeklikte melding hoeft niet nogmaals gewist te worden.
+        - condition: template
+          value_template: >-
+            {{ not (error.get('code') == 'notFound' and
+                    request.startswith('awtrix_6caff8/cmd/notify/dismiss/')) }}
+        - action: persistent_notification.create
+          data:
+            notification_id: awtrix_command_error
+            title: AWTRIX heeft een opdracht geweigerd
+            message: >-
+              {{ now().strftime('%d-%m %H:%M') }} · {{ request }} ·
+              {{ error.get('code', 'onbekend') }} {{ error.get('field', '') }}
+
+    # Apps
+    - id: awtrix_temperature
+      alias: "Stuur de buitentemperatuur naar Awtrix"
+      mode: restart
+      triggers:
+        - trigger: state
+          entity_id:
+            - sensor.weer_thuis_temperatuur
+            - weather.weer_thuis_waarnemingen
+          to: null
+        - trigger: event
+          event_type: awtrix_refresh_apps
+      actions:
+        - action: mqtt.publish
           data:
             topic: awtrix_6caff8/cmd/apps/pushed/outside_temp
-            payload: ' { "text": "{{ states(''sensor.weer_thuis_temperatuur'') }}°C", "icon": "56840", "textColor": "#f21f1f", "durationMs": 7000 } '
+            payload: >-
+              {% set temp = states('sensor.weer_thuis_temperatuur') %}
+              {% if is_number(temp) and now() - states.sensor.weer_thuis_temperatuur.last_reported < timedelta(hours=2) %}
+                {% set overlays = {'rainy':'rain', 'pouring':'storm', 'lightning':'thunder',
+                  'lightning-rainy':'thunder', 'snowy':'snow', 'snowy-rainy':'snow', 'hail':'storm'} %}
+                {{ dict(text=(temp | float | round(1) | string | replace('.0', '')) ~ '°C', icon='56840',
+                  textColor='#FFFFFF', overlay=overlays.get(states('weather.weer_thuis_waarnemingen'), 'frost' if temp | float < 0 else ''),
+                  durationMs=4000, lifetimeMs=1500000) | to_json }}
+              {% endif %}
 
     - id: awtrix_production
       alias: "Stuur vandaags productie van de zonnepanelen naar Awtrix"
-      description: "Awtrix: Send today's energy production to Awtrix"
-      mode: queued
+      mode: restart
       triggers:
-        - alias: Zonneopbrengst van vandaag is gewijzigd
-          trigger: state
-          entity_id: sensor.today_s_pv_generation
-      condition: []
+        - trigger: state
+          entity_id:
+            - sensor.todays_total_production_preserved
+          to: null
+        - trigger: event
+          event_type: awtrix_refresh_apps
       actions:
-        - alias: Publiceer productie naar Awtrix
-          action: mqtt.publish
+        - action: mqtt.publish
           data:
             topic: awtrix_6caff8/cmd/apps/pushed/production_today
-            payload: ' { "text": "{{ states(''sensor.todays_total_production_preserved'') }} kWh", "icon": "52456", "textColor": "#7bf21f", "durationMs": 7000} '
+            payload: >-
+              {% set total = states('sensor.todays_total_production_preserved') %}
+              {% if is_number(total) and total | float > 0 %}
+                {{ dict(text=('%.1f' | format(total | float)) ~ ' kWh', icon='52456',
+                  textColor='#7BF21F', durationMs=4000, lifetimeMs=1500000) | to_json }}
+              {% endif %}
 
     - id: awtrix_current_production
       alias: "Stuur de huidige opbrengst van de zonnepanelen naar Awtrix"
-      description: This will show the current solar energy received.
-      mode: queued
-      variables:
-        device_topic: awtrix_6caff8/cmd/apps/pushed/current_production
-        power_sensor: sensor.pv_power
-        power_level: "{{ states[power_sensor].state | int(0) | abs }}"
-        threshold_low: 1500
-        threshold_high: 2500
-        power_level_icon: >-
-          {%- if power_level > threshold_high %}{{54156}}{%- endif %}
-          {%- if (power_level <= threshold_high) and (power_level > threshold_low) %}{{50557}}{%- endif %}
-          {%- if power_level <= threshold_low %}{{50546}}{%- endif %}
-        power_level_color: >-
-          {%- if power_level > threshold_high %}{{"#04FE04"}}{%- endif %}
-          {%- if (power_level <= threshold_high) and (power_level > threshold_low) %}{{"#FCFEFC"}}{%- endif %}
-          {%- if power_level <= threshold_low %}{{"#FF4E1A"}}{%- endif %}
-        power_level_text: >-
-          {%- if power_level > 1000  %}{{ ((power_level | float(default=0)) / 1000) | round(1, default=0)}} kW{%- else %}{{power_level | round(0)}} W{%- endif %}
-        skip_if_zero_watts: true
-        skip_during_night_hours: true
-        payload: >-
-          {"icon":"{{ power_level_icon }}", "text": "{{ power_level_text }}",  "textColor": "{{ power_level_color }}"}
-        night_start: >-
-          {{ as_timestamp(state_attr('sun.sun','next_setting'))| timestamp_custom("%H:%M:%S")}}
-        night_end: >-
-          {{ as_timestamp(state_attr('sun.sun','next_rising'))| timestamp_custom("%H:%M:%S")}}
+      mode: restart
       triggers:
-        - alias: Controleer huidige zonneopbrengst elke 5 minuten
-          trigger: time_pattern
+        - trigger: time_pattern
           minutes: "/5"
-      condition: []
+        - trigger: event
+          event_type: awtrix_refresh_apps
+      conditions:
+        - condition: template
+          value_template: >-
+            {% set pv = states.sensor.pv_power %}
+            {{ not (trigger.platform == 'event' and trigger.event.data.get('periodic', false))
+               and (not is_state('sun.sun', 'above_horizon') or states('sensor.pv_power') | float(0) <= 0
+               or (pv is defined and as_timestamp(now()) - as_timestamp(pv.last_reported, 0) < 900)) }}
       actions:
-        - alias: Voer actie uit op basis van tijd en vermogen
-          choose:
-            - alias: "Nachtmodus: schakel Awtrix uit"
-              conditions:
-                - alias: Nacht of geen vermogen
-                  condition: template
-                  value_template: >
-                    {% set now_time = now().strftime("%H:%M") %}
-                    {% set night_start = night_start %}
-                    {% set night_end = night_end %}
-                    {{ (skip_during_night_hours and ((now_time < night_end) or (now_time > night_start))) or (skip_if_zero_watts and (power_level == 0)) }}
-              sequence:
-                - alias: Annuleer Awtrix weergave (nachtmodus)
-                  action: mqtt.publish
-                  data:
-                    topic: "{{ device_topic }}"
-                    payload: ""
-            - alias: "Dagmodus: toon huiden vermogen"
-              conditions:
-                - alias: Dag en vermogen aanwezig
-                  condition: template
-                  value_template: >
-                    {% set now_time = now().strftime("%H:%M") %}
-                    {% set night_start = night_start %}
-                    {% set night_end = night_end %}
-                    {{ not((skip_during_night_hours and ((now_time < night_end) or (now_time > night_start))) or (skip_if_zero_watts and (power_level == 0))) }}
-              sequence:
-                - alias: Publiceer vermogen naar Awtrix
-                  action: mqtt.publish
-                  data:
-                    topic: "{{ device_topic }}"
-                    payload: >
-                      {{ payload }}
+        - action: mqtt.publish
+          data:
+            topic: awtrix_6caff8/cmd/apps/pushed/current_production
+            payload: >-
+              {% set watts = states('sensor.pv_power') | float(0) %}
+              {% if is_state('sun.sun', 'above_horizon') and watts > 0 %}
+                {% set icon = '54156' if watts > 2500 else '50557' if watts > 1500 else '50546' %}
+                {% set color = '#04FE04' if watts > 2500 else '#FCFEFC' if watts > 1500 else '#FF4E1A' %}
+                {% set label = ('%.1f kW' | format(watts / 1000)) if watts > 1000 else ('%.0f W' | format(watts)) %}
+                {{ dict(text=label, icon=icon, textColor=color, durationMs=4000,
+                  lifetimeMs=900000, lifetimeExpiry='mark') | to_json }}
+              {% endif %}
 
     - id: awtrix_ev_battery
       alias: "Stuur het batterijniveau van de auto naar Awtrix"
-      description: "Awtrix: Send the battery level of my EV to Awtrix"
-      mode: queued
-      variables:
-        threshold_low: 30
-        threshold_high: 60
-        power_level: "{{ states('sensor.tucson_ev_battery_level') | int(default=0) }}"
-        power_level_color: >-
-          {%- if power_level > threshold_high %}{{"#04FE04"}}{%- endif %}
-          {%- if (power_level <= threshold_high) and (power_level > threshold_low) %}{{"#FCFEFC"}}{%- endif %}
-          {%- if power_level <= threshold_low %}{{"#FF4E1A"}}{%- endif %}
+      mode: restart
       triggers:
-        - alias: Batterijpercentage van auto is gewijzigd
-          trigger: battery.level_changed
-          target:
-            entity_id: sensor.tucson_ev_battery_level
-          options:
-            threshold:
-              type: any
-      condition: []
+        - trigger: state
+          entity_id:
+            - sensor.tucson_ev_battery_level
+            - sensor.smartevse_6360_evplugstate
+            - sensor.smartevse_6360_state
+            - sensor.smartevse_6360_error
+            - sensor.ev_smart_charging_charging
+            - input_number.ev_target_soc
+        - trigger: event
+          event_type: awtrix_refresh_apps
       actions:
-        - alias: Publiceer batterijniveau naar Awtrix
-          action: mqtt.publish
+        - action: mqtt.publish
           data:
             topic: awtrix_6caff8/cmd/apps/pushed/ev_battery
-            payload: ' { "text": "{{ states(''sensor.tucson_ev_battery_level'') }} %", "icon": "2817", "textColor": "{{ power_level_color }}", "durationMs": 7000} '
+            payload: >-
+              {% set soc = states('sensor.tucson_ev_battery_level') | int(-1) %}
+              {% set target = states('input_number.ev_target_soc') | int(100) %}
+              {% set connected = is_state('sensor.smartevse_6360_evplugstate', 'Connected') %}
+              {% set charging = is_state('sensor.smartevse_6360_state', 'Charging') %}
+              {% set fault = states('sensor.smartevse_6360_error') | lower in ['communication error',
+                'temperature high', 'ev meter comm error', 'rcm tripped', 'flash error'] %}
+              {% set planned = as_datetime(state_attr('sensor.ev_smart_charging_charging', 'charging_start_time'), none) %}
+              {% set label = soc ~ '%' if 0 <= soc <= 100 else '--%' %}
+              {% set color = '#FF4E1A' if 0 <= soc < 30 else '#04FE04' if 60 < soc <= 100 else '#FCFEFC' %}
+              {% set progress = -1 %}
+              {% if connected and fault %}
+                {% set label = 'FOUT' %}
+                {% set color = '#FF0000' %}
+              {% elif connected and charging %}
+                {% set progress = soc if 0 <= soc <= 100 else -1 %}
+              {% elif connected and target <= soc <= 100 %}
+                {% set label = 'VOL' if target == 100 else (target ~ '%') %}
+                {% set color = '#04FE04' %}
+              {% elif connected and state_attr('sensor.ev_smart_charging_charging', 'charging_is_planned')
+                    and planned is not none and as_timestamp(planned) > as_timestamp(now()) %}
+                {% set label = as_local(planned).strftime('%H:%M') %}
+              {% endif %}
+              {% if connected or 0 <= soc < 30 %}
+                {{ dict(text=label, icon='2817', textColor=color, progress=progress,
+                  progressTrackColor='#303030', durationMs=4000, lifetimeMs=1500000) | to_json }}
+              {% endif %}
+
+    - id: awtrix_price
+      alias: "Stuur het actuele stroomtarief naar Awtrix"
+      mode: restart
+      triggers:
+        - trigger: state
+          entity_id:
+            - sensor.zonneplan_current_quarter_hourly_electricity_tariff
+            - sensor.zonneplan_template_price_sensor
+        - trigger: event
+          event_type: awtrix_refresh_apps
+      actions:
+        - action: mqtt.publish
+          data:
+            topic: awtrix_6caff8/cmd/apps/pushed/price
+            payload: >-
+              {% set rate = states('sensor.zonneplan_current_quarter_hourly_electricity_tariff') %}
+              {% if is_number(rate) and now() - states.sensor.zonneplan_current_quarter_hourly_electricity_tariff.last_reported < timedelta(hours=1) %}
+                {% set price = rate | float %}
+                {% set rows = state_attr('sensor.zonneplan_template_price_sensor', 'prices_today') or [] %}
+                {% set prices = rows | select('mapping') | selectattr('price', 'defined')
+                  | map(attribute='price') | select('is_number') | map('float') | list %}
+                {% set color = '#FFFFFF' %}
+                {% if price < 0 %}
+                  {% set color = '#C060FF' %}
+                {% elif prices and prices | min < prices | max %}
+                  {% set low = prices | min %}
+                  {% set third = ((prices | max) - low) / 3 %}
+                  {% set color = '#04FE04' if price < low + third else '#FFCA28' if price < low + 2 * third else '#FF4E1A' %}
+                {% endif %}
+                {{ dict(text='%.1f¢' | format(price * 100), textColor=color,
+                  durationMs=4000, lifetimeMs=1500000) | to_json }}
+              {% endif %}
