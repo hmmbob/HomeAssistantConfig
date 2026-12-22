@@ -5,16 +5,16 @@ awtrix_package:
         unique_id: awtrix_6caff8_brightness
         min: 1
         max: 255
-        state_topic: awtrix_6caff8/stats
-        value_template: "{{ value_json.bri }}"
-        availability_topic: awtrix_6caff8/10521c6caff8/avty_t
-        command_topic: awtrix_6caff8/settings
-        command_template: ' { "BRI": {{ value }} } '
+        state_topic: awtrix_6caff8/state/device
+        value_template: "{{ value_json.brightness }}"
+        availability_topic: awtrix_6caff8/availability
+        command_topic: awtrix_6caff8/cmd/settings
+        command_template: ' { "brightness": {{ value | int }} } '
         device:
           identifiers: 10521c6caff8
           name: awtrix_6caff8
           manufacturer: Blueforcer
-          model: AWTRIX Light
+          model: AWTRIX NG
 
   automation:
     ##########################
@@ -34,11 +34,18 @@ awtrix_package:
           id: "turn_on"
       condition: []
       actions:
-        - alias: Voer commando uit naar Awtrix
-          action: homeassistant.{{trigger.id}}
-          data:
-            entity_id:
-              - light.awtrix_6caff8_matrix
+        - alias: Zet het scherm aan of uit
+          if:
+            - condition: trigger
+              id: turn_on
+          then:
+            - action: light.turn_on
+              target:
+                entity_id: light.awtrix_6caff8_matrix
+          else:
+            - action: light.turn_off
+              target:
+                entity_id: light.awtrix_6caff8_matrix
 
     - id: awtrix_switch_between_clock_and_apps
       alias: "Schakel Awtrix tussen de klok en de apps"
@@ -86,8 +93,8 @@ awtrix_package:
               - alias: "Start transition and set time color to white again"
                 action: mqtt.publish
                 data:
-                  topic: awtrix_6caff8/settings
-                  payload: '{ "WD": true, "TMODE":"1", "TIME_COL": [255,255,255], "ABRI": true, "ATRANS": true }'
+                  topic: awtrix_6caff8/cmd/settings
+                  payload: '{ "weekdayBar": {"show": true}, "timeMode": 1, "timeColor": "#FFFFFF", "autoBrightness": true, "autoTransition": true }'
           - alias: "Monitor uitgeschakeld: Awtrix uitschakelen"
             conditions:
               - alias: Monitor is uitgeschakeld
@@ -97,13 +104,13 @@ awtrix_package:
               - alias: "Swith to time"
                 action: mqtt.publish
                 data:
-                  topic: awtrix_6caff8/switch
+                  topic: awtrix_6caff8/cmd/apps/switch
                   payload: '{"name":"Time"}'
               - alias: "Lage helderheid en rode kleur instellen en vastzetten op tijd-app"
                 action: mqtt.publish
                 data:
-                  topic: awtrix_6caff8/settings
-                  payload: '{ "WD": false, "TMODE":"0", "TIME_COL": [255,0,0], "BRI": 1, "ABRI": false, "ATRANS": false }'
+                  topic: awtrix_6caff8/cmd/settings
+                  payload: '{ "weekdayBar": {"show": false}, "timeMode": 0, "timeColor": "#FF0000", "brightness": 1, "autoBrightness": false, "autoTransition": false }'
           - alias: "Knop ingedrukt: Dagmodus/nachtmodus wisselen"
             conditions:
               - alias: Knop is ingedrukt
@@ -120,26 +127,30 @@ awtrix_package:
                   - alias: "Swith to time"
                     action: mqtt.publish
                     data:
-                      topic: awtrix_6caff8/switch
+                      topic: awtrix_6caff8/cmd/apps/switch
                       payload: '{"name":"Time"}'
                   - alias: "Lage helderheid en rode kleur instellen en vastzetten op tijd-app"
                     action: mqtt.publish
                     data:
-                      topic: awtrix_6caff8/settings
-                      payload: '{ "WD": false, "TMODE":"0", "TIME_COL": [255,0,0], "BRI": 1, "ABRI": false, "ATRANS": false }'
+                      topic: awtrix_6caff8/cmd/settings
+                      payload: '{ "weekdayBar": {"show": false}, "timeMode": 0, "timeColor": "#FF0000", "brightness": 1, "autoBrightness": false, "autoTransition": false }'
                 else:
                   - alias: "Start transition and set time color to white again"
                     action: mqtt.publish
                     data:
-                      topic: awtrix_6caff8/settings
-                      payload: '{ "WD": true, "TMODE":"1", "TIME_COL": [255,255,255], "ABRI": true, "ATRANS": true }'
+                      topic: awtrix_6caff8/cmd/settings
+                      payload: '{ "weekdayBar": {"show": true}, "timeMode": 1, "timeColor": "#FFFFFF", "autoBrightness": true, "autoTransition": true }'
 
     - id: awtrix_start_custom_apps_on_reboot
       alias: "Start alle Awtrix apps na een reboot"
       description: "Start custom apps on Awtrix reboot"
       mode: single
       triggers:
-        - alias: Awtrix is na reboot geactiveerd
+        - alias: Awtrix is via MQTT verbonden
+          trigger: mqtt
+          topic: awtrix_6caff8/availability
+          payload: online
+        - alias: Dagmodus is geactiveerd
           trigger: switch.turned_on
           target:
             entity_id: switch.awtrix_6caff8_transition
@@ -150,13 +161,6 @@ awtrix_package:
           target:
             entity_id:
               - automation.awtrix_send_outside_temperature_to_awtrix
-        - alias: Wacht kort
-          delay: 5
-        - alias: Start zonne-energie app
-          action: automation.trigger
-          target:
-            entity_id:
-              - automation.awtrix_solar_energy_monitor
         - alias: Wacht kort
           delay: 5
         - alias: Start energieproductie app
@@ -171,6 +175,13 @@ awtrix_package:
           target:
             entity_id:
               - automation.awtrix_send_ev_battery_level
+        - alias: Wacht kort
+          delay: 5
+        - alias: Start zonne-energie app
+          action: automation.trigger
+          target:
+            entity_id:
+              - automation.awtrix_solar_energy_monitor
 
       ##########################
       ## Custom apps
@@ -192,8 +203,8 @@ awtrix_package:
         - alias: Publiceer temperatuur naar Awtrix
           action: mqtt.publish
           data:
-            topic: awtrix_6caff8/custom/outside_temp
-            payload: ' { "text": "{{ states(''sensor.weer_thuis_temperatuur'') }}°C", "icon": "56840", "color": "#f21f1f", "duration": 7 } '
+            topic: awtrix_6caff8/cmd/apps/pushed/outside_temp
+            payload: ' { "text": "{{ states(''sensor.weer_thuis_temperatuur'') }}°C", "icon": "56840", "textColor": "#f21f1f", "durationMs": 7000 } '
 
     - id: awtrix_production
       alias: "Stuur vandaags productie van de zonnepanelen naar Awtrix"
@@ -208,15 +219,15 @@ awtrix_package:
         - alias: Publiceer productie naar Awtrix
           action: mqtt.publish
           data:
-            topic: awtrix_6caff8/custom/production_today
-            payload: ' { "text": "{{ states(''sensor.todays_total_production_preserved'') }} kWh", "icon": "52456", "color": "#7bf21f", "duration": 7} '
+            topic: awtrix_6caff8/cmd/apps/pushed/production_today
+            payload: ' { "text": "{{ states(''sensor.todays_total_production_preserved'') }} kWh", "icon": "52456", "textColor": "#7bf21f", "durationMs": 7000} '
 
     - id: awtrix_current_production
       alias: "Stuur de huidige opbrengst van de zonnepanelen naar Awtrix"
       description: This will show the current solar energy received.
       mode: queued
       variables:
-        device_topic: awtrix_6caff8/custom/current_production
+        device_topic: awtrix_6caff8/cmd/apps/pushed/current_production
         power_sensor: sensor.pv_power
         power_level: "{{ states[power_sensor].state | int(0) | abs }}"
         threshold_low: 1500
@@ -234,7 +245,7 @@ awtrix_package:
         skip_if_zero_watts: true
         skip_during_night_hours: true
         payload: >-
-          {"icon":"{{ power_level_icon }}", "text": "{{ power_level_text }}",  "color": "{{ power_level_color }}"}
+          {"icon":"{{ power_level_icon }}", "text": "{{ power_level_text }}",  "textColor": "{{ power_level_color }}"}
         night_start: >-
           {{ as_timestamp(state_attr('sun.sun','next_setting'))| timestamp_custom("%H:%M:%S")}}
         night_end: >-
@@ -261,7 +272,7 @@ awtrix_package:
                   action: mqtt.publish
                   data:
                     topic: "{{ device_topic }}"
-                    payload: "{}"
+                    payload: ""
             - alias: "Dagmodus: toon huiden vermogen"
               conditions:
                 - alias: Dag en vermogen aanwezig
@@ -304,5 +315,5 @@ awtrix_package:
         - alias: Publiceer batterijniveau naar Awtrix
           action: mqtt.publish
           data:
-            topic: awtrix_6caff8/custom/ev_battery
-            payload: ' { "text": "{{ states(''sensor.tucson_ev_battery_level'') }} %", "icon": "2817", "color": "{{ power_level_color }}", "duration": 7} '
+            topic: awtrix_6caff8/cmd/apps/pushed/ev_battery
+            payload: ' { "text": "{{ states(''sensor.tucson_ev_battery_level'') }} %", "icon": "2817", "textColor": "{{ power_level_color }}", "durationMs": 7000} '
