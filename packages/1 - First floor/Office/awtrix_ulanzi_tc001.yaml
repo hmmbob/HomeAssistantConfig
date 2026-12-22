@@ -473,3 +473,117 @@ awtrix_package:
                 - action: light.turn_off
                   target:
                     entity_id: light.awtrix_6caff8_indicator_2
+
+    - id: awtrix_brief_notifications
+      alias: AWTRIX korte meldingen
+      mode: queued
+      triggers:
+        - trigger: state
+          entity_id: binary_sensor.voordeur_bezoeker
+          from: "off"
+          to: "on"
+          id: doorbell
+        - trigger: state
+          entity_id: binary_sensor.negatieve_stroomprijs
+          from: "off"
+          to: "on"
+          id: price
+        - trigger: state
+          entity_id: sensor.tucson_ev_battery_level
+          to: null
+          id: charged
+        - trigger: state
+          entity_id: sensor.weer_thuis_waarschuwingscode
+          not_from:
+            - "unknown"
+            - "unavailable"
+          to:
+            - "yellow"
+            - "orange"
+            - "red"
+          for: "00:00:02"
+          id: weather
+      actions:
+        - condition: template
+          value_template: "{{ today_at('08:00') <= now() < today_at('20:30') and is_state('light.awtrix_6caff8_matrix', 'on') and is_state('switch.awtrix_6caff8_transition', 'on') }}"
+        - condition: numeric_state
+          entity_id: sensor.bureau_kantoor_power
+          above: 25
+        - variables:
+            notification: >-
+              {% set id = trigger.id | default('') %}
+              {% set target = states('input_number.ev_target_soc') | float(101) %}
+              {% set weather_codes = {'yellow':'GEEL','orange':'ORANJE','red':'ROOD'} %}
+              {% if id == 'doorbell' and is_state('input_boolean.enable_deurbel', 'on') %}
+                {{ dict(text='BEL', durationMs=10000) }}
+              {% elif id == 'price' and is_number(states('sensor.zonneplan_current_quarter_hourly_electricity_tariff')) %}
+                {{ dict(text='%.1f¢' | format(states('sensor.zonneplan_current_quarter_hourly_electricity_tariff') | float(0) * 100), textColor='#B400FF', durationMs=6000) }}
+              {% elif id == 'charged' and is_state('sensor.smartevse_6360_evplugstate', 'Connected') and trigger.from_state is not none and
+                0 <= trigger.from_state.state | float(-1) < target <= trigger.to_state.state | float(-1) %}
+                {{ dict(text='KLAAR', textColor='#00FF00', durationMs=6000) }}
+              {% elif id == 'weather' and trigger.from_state is not none and
+                is_state('binary_sensor.weer_thuis_waarschuwing_actief', 'on') and
+                weather_codes.get(trigger.from_state.state) != weather_codes.get(trigger.to_state.state) %}
+                {{ dict(text='CODE ' ~ weather_codes[trigger.to_state.state], durationMs=10000) }}
+              {% else %}
+                {{ {} }}
+              {% endif %}
+        - condition: template
+          value_template: "{{ notification | count > 0 }}"
+        - action: mqtt.publish
+          data:
+            topic: awtrix_6caff8/cmd/notify
+            payload: "{{ dict(notification, wakeup=false) | to_json }}"
+
+    - id: awtrix_server_notifications
+      alias: AWTRIX kritieke servermeldingen
+      mode: queued
+      triggers:
+        - trigger: state
+          entity_id:
+            - light.awtrix_6caff8_matrix
+            - switch.awtrix_6caff8_transition
+          from: "on"
+        - trigger: time
+          at: "20:30:00"
+        - trigger: state
+          entity_id: sensor.serverbewaking_register
+          attribute: meldingen
+          id: incidents
+        - trigger: template
+          value_template: "{{ states('sensor.bureau_kantoor_power') | float(0) <= 25 }}"
+        - trigger: state
+          entity_id: light.awtrix_6caff8_matrix
+          from: "unavailable"
+      actions:
+        - variables:
+            work_display: "{{ today_at('08:00') <= now() < today_at('20:30') and is_state('light.awtrix_6caff8_matrix', 'on') and is_state('switch.awtrix_6caff8_transition', 'on') and states('sensor.bureau_kantoor_power') | float(0) > 25 }}"
+            current_incidents: >-
+              {{ (state_attr('sensor.serverbewaking_register', 'meldingen') or [])
+                 | selectattr('soort', 'eq', 'kritiek') | map(attribute='token') | list }}
+            previous_incidents: >-
+              {% if trigger.id | default('') == 'incidents' and trigger.from_state is not none %}
+                {{ (trigger.from_state.attributes.get('meldingen') or [])
+                   | selectattr('soort', 'eq', 'kritiek') | map(attribute='token') | list }}
+              {% else %}
+                {{ [] }}
+              {% endif %}
+        - repeat:
+            for_each: "{{ (previous_incidents if work_display else (previous_incidents + current_incidents)) | unique | reject('in', current_incidents if work_display else []) | list }}"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "awtrix_6caff8/cmd/notify/dismiss/server-{{ repeat.item }}"
+                  payload: ""
+        - condition: template
+          value_template: >-
+            {{ work_display and trigger.id | default('') == 'incidents' and trigger.from_state is not none
+               and trigger.from_state.state not in ['unknown', 'unavailable'] }}
+        - repeat:
+            for_each: "{{ current_incidents | reject('in', previous_incidents) | list }}"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: awtrix_6caff8/cmd/notify
+                  payload: >-
+                    {{ dict(name='server-' ~ repeat.item, text='SERVER', textColor='#FF0000', hold=true, wakeup=false) | to_json }}
