@@ -299,3 +299,177 @@ awtrix_package:
                 {{ dict(text='%.1f¢' | format(price * 100), textColor=color,
                   durationMs=4000, lifetimeMs=1500000) | to_json }}
               {% endif %}
+
+    # Indicatoren en meldingen
+    - id: awtrix_status_indicators
+      alias: AWTRIX statuslampjes auto en server
+      mode: restart
+      triggers:
+        - trigger: event
+          event_type: awtrix_refresh_apps
+          id: refresh
+        - trigger: state
+          entity_id:
+            - light.awtrix_6caff8_matrix
+            - switch.awtrix_6caff8_transition
+          to: null
+        - trigger: time
+          at:
+            - "08:00:00"
+            - "20:30:00"
+        - trigger: state
+          entity_id:
+            - sensor.smartevse_6360_evplugstate
+            - sensor.smartevse_6360_state
+            - sensor.tucson_ev_battery_level
+            - input_number.ev_target_soc
+            - sensor.serverbewaking
+            - sensor.serverbewaking_register
+          to: null
+        - trigger: state
+          entity_id:
+            - light.awtrix_6caff8_indicator_1
+            - light.awtrix_6caff8_indicator_3
+          from:
+            - "unknown"
+            - "unavailable"
+          to: null
+        - trigger: state
+          entity_id: sensor.serverbewaking
+          attribute: key
+      actions:
+        - variables:
+            day_display: "{{ today_at('08:00') <= now() < today_at('20:30') and is_state('light.awtrix_6caff8_matrix', 'on') }}"
+            work_display: "{{ today_at('08:00') <= now() < today_at('20:30') and is_state('light.awtrix_6caff8_matrix', 'on') and is_state('switch.awtrix_6caff8_transition', 'on') }}"
+            ev_color: >-
+              {% set soc = states('sensor.tucson_ev_battery_level') | float(-1) %}
+              {% set target = states('input_number.ev_target_soc') | float(101) %}
+              {% if work_display and is_state('sensor.smartevse_6360_evplugstate', 'Connected') %}
+                {% if is_state('sensor.smartevse_6360_state', 'Charging') %}
+                  {{ [0, 100, 255] }}
+                {% elif soc >= target %}
+                  {{ [0, 255, 0] }}
+                {% elif has_value('sensor.smartevse_6360_state') %}
+                  {{ [255, 120, 0] }}
+                {% else %}
+                  {{ [] }}
+                {% endif %}
+              {% else %}
+                {{ [] }}
+              {% endif %}
+            server_color: >-
+              {% set incidents = state_attr('sensor.serverbewaking_register', 'meldingen') or [] %}
+              {% if day_display and ((state_attr('sensor.serverbewaking', 'critical') or []) or
+                (incidents | selectattr('soort', 'eq', 'kritiek') | list)) %}
+                {{ [255, 0, 0] }}
+              {% elif day_display and ((state_attr('sensor.serverbewaking', 'warnings') or []) or
+                (incidents | selectattr('soort', 'eq', 'waarschuwing') | list)) %}
+                {{ [255, 120, 0] }}
+              {% else %}
+                {{ [] }}
+              {% endif %}
+        - repeat:
+            for_each: "{{ [dict(light='light.awtrix_6caff8_indicator_1', rgb=ev_color), dict(light='light.awtrix_6caff8_indicator_3', rgb=server_color)] }}"
+            sequence:
+              - choose:
+                  - conditions: >-
+                      {{ repeat.item.rgb and (is_state(repeat.item.light, 'off') or
+                        (has_value(repeat.item.light) and state_attr(repeat.item.light, 'rgb_color') | default([], true) | list != repeat.item.rgb)) }}
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item.light }}"
+                        data:
+                          rgb_color: "{{ repeat.item.rgb }}"
+                  - conditions: "{{ not repeat.item.rgb and is_state(repeat.item.light, 'on') }}"
+                    sequence:
+                      - action: light.turn_off
+                        target:
+                          entity_id: "{{ repeat.item.light }}"
+
+    - id: awtrix_energy_indicator
+      alias: AWTRIX statuslampje stroom
+      mode: restart
+      triggers:
+        - trigger: event
+          event_type: awtrix_refresh_apps
+          id: refresh
+        - trigger: state
+          entity_id:
+            - light.awtrix_6caff8_matrix
+            - switch.awtrix_6caff8_transition
+          to: null
+        - trigger: time
+          at:
+            - "08:00:00"
+            - "20:30:00"
+        - trigger: numeric_state
+          entity_id: sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power
+          below: -100
+          for: "00:01:00"
+          id: sustained_export
+        - trigger: numeric_state
+          entity_id: sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power
+          above: -50
+        - trigger: state
+          entity_id:
+            - binary_sensor.negatieve_stroomprijs
+            - light.awtrix_6caff8_indicator_2
+          from:
+            - "unknown"
+            - "unavailable"
+          to: null
+        - trigger: state
+          entity_id: binary_sensor.negatieve_stroomprijs
+          to: null
+        - trigger: state
+          entity_id: sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power
+          to:
+            - "unavailable"
+            - "unknown"
+      actions:
+        - variables:
+            work_display: "{{ today_at('08:00') <= now() < today_at('20:30') and is_state('light.awtrix_6caff8_matrix', 'on') and is_state('switch.awtrix_6caff8_transition', 'on') }}"
+            negative_price: "{{ is_state('binary_sensor.negatieve_stroomprijs', 'on') }}"
+            net_power: "{{ states('sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power') | float(0) }}"
+            green: "{{ is_state('light.awtrix_6caff8_indicator_2', 'on') and state_attr('light.awtrix_6caff8_indicator_2', 'rgb_color') | default([], true) | list == [0, 255, 0] }}"
+        - if:
+            - condition: template
+              value_template: "{{ work_display and not negative_price and not green and net_power < -100 and trigger.id | default('') != 'sustained_export' }}"
+          then:
+            - if:
+                - condition: state
+                  entity_id: light.awtrix_6caff8_indicator_2
+                  state: "on"
+              then:
+                - action: light.turn_off
+                  target:
+                    entity_id: light.awtrix_6caff8_indicator_2
+            - wait_template: "{{ states('sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power') | float(0) >= -100 }}"
+              timeout: "00:01:00"
+            - condition: template
+              value_template: "{{ not wait.completed and states('sensor.energy_grid_dsmr_reading_electricity_currently_delivered_dsmr_reading_electricity_currently_returned_net_power') | float(0) < -100 }}"
+        - variables:
+            rgb: >-
+              {% if work_display and negative_price %}
+                {{ [180, 0, 255] }}
+              {% elif work_display and (net_power < -100 or (green and net_power <= -50)) %}
+                {{ [0, 255, 0] }}
+              {% else %}
+                {{ [] }}
+              {% endif %}
+        - choose:
+            - conditions: >-
+                {{ rgb and has_value('light.awtrix_6caff8_indicator_2') and
+                  (is_state('light.awtrix_6caff8_indicator_2', 'off') or state_attr('light.awtrix_6caff8_indicator_2', 'rgb_color') | default([], true) | list != rgb) }}
+              sequence:
+                - action: light.turn_on
+                  target:
+                    entity_id: light.awtrix_6caff8_indicator_2
+                  data:
+                    rgb_color: "{{ rgb }}"
+            - conditions: "{{ not rgb and is_state('light.awtrix_6caff8_indicator_2', 'on') }}"
+              sequence:
+                - action: light.turn_off
+                  target:
+                    entity_id: light.awtrix_6caff8_indicator_2
