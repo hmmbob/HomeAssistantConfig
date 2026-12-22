@@ -19,7 +19,6 @@ logbook:
   exclude:
     entity_globs:
       - binary_sensor.pir*
-      - number.awtrix_*
       - sensor.awtrix*
       - sensor.dsmr_*
       - sensor.*_last_seen
@@ -100,7 +99,9 @@ recorder:
       - sun
       - update
     entity_globs:
+      - sensor.*_conductivity
       - sensor.*_geocoded_*
+      - sensor.*_illuminance
       - sensor.*_last_seen
       - sensor.*_on_today
       - sensor.*_uptime
@@ -111,6 +112,7 @@ recorder:
       - sensor.on_grid_*
       - sensor.pv1_*
       - sensor.pv2_*
+      - sensor.router_beneden_rb5009_*
       - sensor.slimmelezer*
       - sensor.smartevse_6360_esp*
       - sensor.smartevse_6360_mains*
@@ -118,24 +120,25 @@ recorder:
       - sensor.zonneplan_for*
       # Kiosk diagnostics: keep live values, omit history and statistics.
       - sensor.kiosk_*_ambient_light
-      - sensor.kiosk_*_panel_brightness
-      - sensor.kiosk_*_next_screensaver
-      - sensor.kiosk_*_bluetooth_*
-      - sensor.kiosk_*_internal_storage_*
-      - sensor.kiosk_*_ram_total
-      - sensor.kiosk_*_ipv4_*
-      - sensor.kiosk_*_ipv6_*
-      - sensor.kiosk_*_device
       - sensor.kiosk_*_android_*
       - sensor.kiosk_*_app_version
-      - sensor.kiosk_*_remote_admin
-      - sensor.kiosk_*_last_screenshot
+      - sensor.kiosk_*_bluetooth_*
+      - sensor.kiosk_*_device
+      - sensor.kiosk_*_internal_storage_*
+      - sensor.kiosk_*_ipv4_*
+      - sensor.kiosk_*_ipv6_*
       - sensor.kiosk_*_last_camera_snapshot
       - sensor.kiosk_*_last_interaction
+      - sensor.kiosk_*_last_screenshot
+      - sensor.kiosk_*_next_screensaver
+      - sensor.kiosk_*_panel_brightness
+      - sensor.kiosk_*_ram_total
+      - sensor.kiosk_*_remote_admin
       - sensor.kantoor_kiosk_*_bluetooth_*
     entities:
       - sensor.awtrix_6caff8_current_app
       - sensor.awtrix_6caff8_free_ram
+      - binary_sensor.weer_thuis_neerslag_verwacht
       - sensor.droger_completion_time
       - sensor.dsmr_consumption_gas_currently_delivered
       - sensor.smartevse_6360_evenergycharged
