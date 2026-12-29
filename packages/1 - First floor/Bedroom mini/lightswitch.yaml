@@ -3,7 +3,6 @@ lightswitch_t_package:
     - id: "lights_t_remote_control"
       alias: "Mini's afstandsbediening"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Drukknop ingedrukt
           trigger: state
@@ -66,7 +65,6 @@ lightswitch_t_package:
     - id: "lights_t_lightswitch"
       alias: "Lichtschakelaar mini"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Lichtschakelaar ingedrukt
           trigger: state

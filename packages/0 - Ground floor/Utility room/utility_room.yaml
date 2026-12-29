@@ -17,7 +17,6 @@ utility_room_package:
     - id: lights_bijkeuken
       alias: "Zet de verlichting in de bijkeuken aan of uit"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Beweging gedetecteerd in bijkeuken
           trigger: occupancy.detected

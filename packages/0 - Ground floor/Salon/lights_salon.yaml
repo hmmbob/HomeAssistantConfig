@@ -23,7 +23,6 @@ lights_salon_package:
       description: >
         Control some lights with an Aqara H1 double wireless remote switch (WRS-R02 / WXKG15LM)
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Schakelaar salon knop ingedrukt
           trigger: state

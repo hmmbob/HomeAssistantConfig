@@ -17,7 +17,6 @@ lights_hallway_package:
     - id: lights_gang
       alias: "Zet de gangverlichting aan of uit"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Beweging gedetecteerd in gang
           trigger: motion.detected

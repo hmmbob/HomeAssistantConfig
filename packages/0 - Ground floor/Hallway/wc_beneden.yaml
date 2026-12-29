@@ -3,7 +3,6 @@ wc_beneden_package:
     - id: lights_wc_beneden
       alias: "Zet de verlichting van de WC beneden aan of uit"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Beweging gedetecteerd in toilet
           trigger: occupancy.detected

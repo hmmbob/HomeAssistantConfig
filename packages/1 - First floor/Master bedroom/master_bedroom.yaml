@@ -13,7 +13,6 @@ master_bedroom_package:
     - id: lights_mbr_inloopkast
       alias: "Zet de verlichting van de inloopkast op de MBR aan of uit"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Beweging gedetecteerd in inloopkast
           trigger: occupancy.detected

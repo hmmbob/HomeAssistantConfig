@@ -3,7 +3,6 @@ wc_boven_package:
     - id: lights_wc_boven
       alias: "Zet de verlichting van de WC boven aan of uit"
       mode: restart
-      max_exceeded: silent
       triggers:
         - alias: Beweging gedetecteerd in toilet
           trigger: occupancy.detected
