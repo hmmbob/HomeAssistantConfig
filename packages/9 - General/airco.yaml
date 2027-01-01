@@ -142,6 +142,22 @@ airco_package:
                   data:
                     hvac_mode: "off"
 
+    - id: airco_slaapkamer_t_uit_bij_vertrek
+      alias: "Zet airco slaapkamer T uit bij vertrek"
+      triggers:
+        - trigger: zone.left
+          target:
+            entity_id: !secret person_mini
+          options:
+            zone: zone.home
+      actions:
+        - action: climate.set_hvac_mode
+          target:
+            entity_id: climate.airco_slaapkamer_t
+          data:
+            hvac_mode: "off"
+      mode: single
+
     - id: turn_off_when_away
       alias: "Zet de airco en verwarming uit als we weg zijn"
       description: "Klimaat: Schakel verwarming uit als we weg zijn"
