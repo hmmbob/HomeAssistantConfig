@@ -27,8 +27,8 @@ header:
       # Geen actuele servergegevens
       <ha-alert alert-type="error">Controleer de meettaak op Debian en de verbinding met Home Assistant. De laatste meting was {{ t | timestamp_custom('%d-%m om %H:%M',true) if t else 'niet beschikbaar' }}.</ha-alert>
       {% else %}
-      # {{ 'Actie nodig' if taken else ('Controleer de meldingen' if kritiek or overig or up != 7 or states(s) != 'In orde' else 'Geen actie nodig') }}
-      **{{ up }} van 7** servers melden zich · Gecontroleerd om **{{ t | timestamp_custom('%H:%M:%S',true) }}**
+      # {{ 'Actie nodig' if taken else ('Controleer de meldingen' if kritiek or overig or up != 6 or states(s) != 'In orde' else 'Geen actie nodig') }}
+      **{{ up }} van 6** servers melden zich · Gecontroleerd om **{{ t | timestamp_custom('%H:%M:%S',true) }}**
 
       {% for a in taken | sort(attribute='spoed',reverse=true) %}
       <ha-alert alert-type="{{ 'error' if a.spoed else 'warning' }}"><b>{{ a.titel | e }}</b>{{ gezien(a.ref,a.tekst) }}<br>{{ a.bericht | e }}</ha-alert>
@@ -65,7 +65,7 @@ sections:
             const live = sensor && !['unavailable','unknown'].includes(sensor.state)
                          && now >= a.ts && now - a.ts <= 300
             const hosts = {server1:'Proxmox', debian:'Debian', stamturver:'Stamturver',
-                           jellyfin:'Jellyfin', omada:'Omada', adguard1:'AdGuard 1', adguard2:'AdGuard 2'}
+                           jellyfin:'Jellyfin', omada:'Omada', adguard1:'AdGuard 1'}
             vars.labels = []
             vars.disk = []
             vars.ram = []
@@ -142,6 +142,12 @@ sections:
           {% set ts = state_attr(sensor,'ts') | int(0) -%}
           {% set h = (state_attr(sensor,'hosts') or {}) if has_value(sensor) and 0 <= nu-ts <= 300 else {} -%}
           {% if h %}
+          {% set deb = h.get('debian',{}) %}
+          {% set ag = h.get('adguard1',{}) %}
+          {% set dns = deb.get('mt_dns') if nu - deb.get('ts',0) <= 300 else none %}
+          {% set sync = ag.get('mt_sync') if nu - ag.get('ts',0) <= 300 else none %}
+          **AdGuard 2 op MikroTik** · DNS {{ 'in orde' if dns == true else ('afwijkend' if dns == false else 'onbekend') }} · Synchronisatie {{ 'in orde' if sync == true else ('wacht op uurcontrole' if sync == 'waiting' else ('controleren' if sync == false else 'onbekend')) }}
+
           {% for k,r in h.items() %}
           {% if nu - r.get('ts',0) > 300 %}
           **{{ r.name }}** · Geen recente meting{{ ' sinds ' ~ (r.ts | timestamp_custom('%d-%m %H:%M',true)) if r.get('ts') else '' }}.
@@ -185,7 +191,7 @@ sections:
           **Proxmox** · Geen actuele back-upgegevens.
           {% else %}
           {% set ns = namespace(ok=0,rijen=[],grens=none) %}
-          {% for k,naam in [('stamturver','Stamturver'),('debian','Debian'),('jellyfin','Jellyfin'),('omada','Omada'),('adguard1','AdGuard 1'),('adguard2','AdGuard 2')] %}
+          {% for k,naam in [('stamturver','Stamturver'),('debian','Debian'),('jellyfin','Jellyfin'),('omada','Omada'),('adguard1','AdGuard 1')] %}
           {% set b = h.get(k,{}).get('backup') | int(0) %}
           {% set grens = b + (36 if k == 'stamturver' else 192)*3600 %}
           {% set goed = b > 0 and nu <= grens %}
@@ -195,13 +201,13 @@ sections:
           {% endif %}
           {% set ns.rijen = ns.rijen + [[grens,naam,b,goed]] %}
           {% endfor %}
-          <ha-icon icon="mdi:backup-restore"></ha-icon> **Proxmox** · {{ ns.ok }} van 6 back-ups op tijd
+          <ha-icon icon="mdi:backup-restore"></ha-icon> **Proxmox** · {{ ns.ok }} van {{ ns.rijen | count }} back-ups op tijd
 
           {% for grens,naam,b,goed in ns.rijen if not goed %}
           <ha-alert alert-type="warning">{{ naam }} · {{ 'Back-up te oud' if b else 'Geen back-up bekend' }}</ha-alert>
           {% endfor %}
           <details>
-          <summary>{{ 'Volgende grens · ' ~ (ns.rijen | sort(attribute=0) | first)[1] ~ ' op ' ~ (ns.grens | timestamp_custom('%d-%m om %H:%M',true)) if ns.ok == 6 else 'Laatste geslaagde back-ups' }}</summary>
+          <summary>{{ 'Volgende grens · ' ~ (ns.rijen | sort(attribute=0) | first)[1] ~ ' op ' ~ (ns.grens | timestamp_custom('%d-%m om %H:%M',true)) if ns.ok == (ns.rijen | count) else 'Laatste geslaagde back-ups' }}</summary>
 
           | Server | Geslaagd | Grens |
           |:--|--:|--:|
@@ -352,7 +358,7 @@ sections:
           - {{ r.name }} · {{ r.fail }} mislukte SSH-aanmeldingen
           {% endfor %}
 
-          {% if h.values() | selectattr('ts','ge',nu-300) | list | count < 7 or h.values() | selectattr('fail','none') | list | count %}
+          {% if h.values() | selectattr('ts','ge',nu-300) | list | count < 6 or h.values() | selectattr('fail','none') | list | count %}
           *De SSH-telling is onvolledig.*
           {% endif %}
           {% for r in h.values() if r.get('ssh') and nu-r.ssh <= 86400 %}

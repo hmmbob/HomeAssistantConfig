@@ -178,7 +178,7 @@ serverbewaking:
             {% set a = rapport.get('auth24') or {} %}
             {{ not is_state('sensor.serverbewaking', 'In orde')
                or verouderd
-               or state_attr('sensor.serverbewaking','up') != 7
+               or state_attr('sensor.serverbewaking','up') != 6
                or rapport.get('acties') != []
                or rapport.get('ssh') != 0
                or a.get('ha') != 0 or a.get('vault') != 0 or a.get('oauth') != 0 }}
@@ -190,7 +190,7 @@ serverbewaking:
               {% if verouderd %}
                 De laatste meting ontbreekt of is verouderd.
               {% else %}
-                {{ state_attr('sensor.serverbewaking','up') }} van 7 servers melden zich.
+                {{ state_attr('sensor.serverbewaking','up') }} van 6 servers melden zich.
                 {% set problemen = (state_attr('sensor.serverbewaking','critical') or []) + (state_attr('sensor.serverbewaking','warnings') or []) %}
                 {% for reden in (problemen + ((rapport.get('acties') or []) | map(attribute='tekst') | list)) | unique %}
 
