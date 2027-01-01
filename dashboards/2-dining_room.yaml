@@ -88,15 +88,6 @@ cards:
             fill_container: false
             show_brightness_control: true
             collapsible_controls: true
-          - type: custom:mushroom-light-card
-            entity: light.twinkly_kerstboom_boven
-            icon: mdi:pine-tree
-            show_brightness_control: true
-            collapsible_controls: true
-            tap_action:
-              action: toggle
-            hold_action:
-              action: more-info
 
       - type: thermostat
         entity: climate.airco_woonkamer
