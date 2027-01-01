@@ -163,7 +163,7 @@ serverbewaking:
 
     - id: serverbewaking_dagrapport_v1
       alias: Serverbewaking dagoverzicht
-      description: Eén lokaal overzicht per ochtend. Geen push bij normale blokkades.
+      description: Alleen een lokaal overzicht bij afwijkingen, ontbrekende gegevens of aanmeldfouten.
       mode: single
       triggers:
         - trigger: time
@@ -171,20 +171,35 @@ serverbewaking:
       actions:
         - variables:
             rapport: "{{ state_attr('sensor.serverbewaking','summary') or {} }}"
+            verouderd: "{{ as_timestamp(now()) - (state_attr('sensor.serverbewaking','ts') | int(0)) > 300 }}"
+        # Automatisch geblokkeerde verzoeken zijn op zichzelf geen aanleiding voor een melding.
+        - condition: template
+          value_template: |-
+            {% set a = rapport.get('auth24') or {} %}
+            {{ not is_state('sensor.serverbewaking', 'In orde')
+               or verouderd
+               or state_attr('sensor.serverbewaking','up') != 7
+               or rapport.get('acties') != []
+               or rapport.get('ssh') != 0
+               or a.get('ha') != 0 or a.get('vault') != 0 or a.get('oauth') != 0 }}
         - action: persistent_notification.create
           data:
             notification_id: serverbewaking_dagoverzicht
             title: "Serverbewaking · {{ now().strftime('%d-%m') }}"
             message: >-
-              {% if as_timestamp(now()) - (state_attr('sensor.serverbewaking','ts') | int(0)) > 300 %}
-                De laatste meting is verouderd.
+              {% if verouderd %}
+                De laatste meting ontbreekt of is verouderd.
               {% else %}
                 {{ state_attr('sensor.serverbewaking','up') }} van 7 servers melden zich.
+                {% set problemen = (state_attr('sensor.serverbewaking','critical') or []) + (state_attr('sensor.serverbewaking','warnings') or []) %}
+                {% for reden in (problemen + ((rapport.get('acties') or []) | map(attribute='tekst') | list)) | unique %}
+
+                - {{ reden | e }}
+                {% endfor %}
+
                 {{ rapport.get('blocked', 0) }} geblokkeerde verzoeken sinds {{ rapport.get('since',0) | timestamp_custom('%d-%m %H:%M',true) }}.
-                Mislukte SSH-aanmeldingen in de afgelopen 24 uur · {{ rapport.get('ssh',0) }}.
-              {% endif %}
-              {% if as_timestamp(now()) - (state_attr('sensor.serverbewaking','ts') | int(0)) <= 300 %}
-                {% set a = rapport.get('auth24',{}) %}
+                Mislukte SSH-aanmeldingen in de afgelopen 24 uur · {{ rapport.get('ssh','onbekend') }}.
+                {% set a = rapport.get('auth24') or {} %}
                 **Aanmeldingen in de beschikbare logs van de afgelopen 24 uur**
 
                 - Home Assistant · ongeldige authenticaties · {{ a.get('ha') if a.get('ha') is number else 'onbekend' }}
