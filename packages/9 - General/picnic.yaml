@@ -107,13 +107,41 @@ picnic_package:
           trigger: timer.finished
           target:
             entity_id: timer.picnic
+        - alias: Picnic-timer is geannuleerd
+          trigger: timer.cancelled
+          target:
+            entity_id: timer.picnic
       actions:
-        - alias: Sluit Picnic-overlay op kiosk 1
-          action: esphome.ks_kiosk_1_keuken_close_url
-          continue_on_error: true
-        - alias: Sluit Picnic-overlay op kiosk 2
-          action: esphome.ks_kiosk_2_kantoor_close_url
-          continue_on_error: true
+        - parallel:
+            - alias: Sluit Picnic-overlay op kiosk 1
+              action: esphome.ks_kiosk_1_keuken_close_url
+              continue_on_error: true
+            - alias: Sluit Picnic-overlay op kiosk 2
+              action: esphome.ks_kiosk_2_kantoor_close_url
+              continue_on_error: true
+            - alias: Zet hold mode uit en probeer opnieuw bij een korte verbindingsonderbreking
+              repeat:
+                count: 4
+                sequence:
+                  - condition: state
+                    entity_id: timer.picnic
+                    state: idle
+                  - action: switch.turn_off
+                    continue_on_error: true
+                    target:
+                      entity_id:
+                        - switch.kiosk_1_keuken_hold_mode
+                        - switch.kiosk_2_kantoor_hold_mode
+                  - delay: "00:00:01"
+                  - if:
+                      - condition: state
+                        entity_id:
+                          - switch.kiosk_1_keuken_hold_mode
+                          - switch.kiosk_2_kantoor_hold_mode
+                        state: "off"
+                    then:
+                      - stop: Hold mode is op beide kiosken uit
+                  - delay: "00:00:14"
 
     - id: picnic_kiosk_barcode_scans
       alias: 'Picnic: Barcode vanaf kiosken toevoegen'
