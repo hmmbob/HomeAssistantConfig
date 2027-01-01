@@ -29,9 +29,7 @@ lights_festive_season_package:
           event: start
         - alias: Schakelaar is weer beschikbaar
           trigger: state
-          entity_id:
-            - switch.sfeerverlichting_tuin
-            - switch.kerstboom_afdak
+          entity_id: switch.sfeerverlichting_tuin
           from:
             - "unavailable"
             - "unknown"
